@@ -1,0 +1,240 @@
+/// The server's side: one endless free-for-all. The host owns the `Match` memory.
+namespace blood_fps
+
+pub const DAMAGE: f32 = 10.0
+/// Health for bursting a target.
+pub const BURST_HEALTH: f32 = 25.0
+pub const PLAYER_RESPAWN_SECONDS: f32 = 3.0
+/// A spawn at least this far from every living player is as good as any.
+const SPAWN_FAR: f32 = 30.0
+const SPAWN_GAP: f32 = 0.2
+/// Known to be free, for when every random try fails.
+pub const SAFE_SPAWN: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 14.0 }
+
+const STEPS_PER_SECOND: f32 = 60.0
+const MAX_REWIND_STEPS: f32 = 24.0
+/// The latest tick and the 24 before it: 0.4 s.
+pub const HISTORY: u64 = 25
+pub const MAX_EVENTS: u64 = 128
+
+/// Array sizes must be literals; a test ties them to the constants.
+/// About 40 KB: always change it in place, a copy could overflow the WebAssembly stack.
+@repr(C)
+pub struct Match {
+    pub players: [Player; 50]
+    pub targets: [Target; 10]
+    /// Which life each body is on; 0 while dead or unused.
+    pub lives: [u32; 60]
+    pub last_life: u32
+    /// A ring of past ticks, `BODY_COUNT` bodies each.
+    pub history: [Body; 1500]
+    pub ticks: u64
+    pub events: [Event; 128]
+    pub event_count: u32
+    pub random: u32
+}
+
+/// The memory may hold anything before this.
+pub fn Match.start(mut m: Match, seed: u32) {
+    for i in 0..MAX_PLAYERS { m.players[i] = NO_PLAYER }
+    for i in 0..TARGET_COUNT { m.targets[i] = NO_TARGET }
+    for i in 0..BODY_COUNT { m.lives[i] = 0 }
+    for i in 0..HISTORY * BODY_COUNT { m.history[i] = NO_BODY }
+    m.last_life = 0
+    m.ticks = 0
+    m.event_count = 0
+    m.random = seed
+    for i in 0..TARGET_COUNT { m.respawn_target(i) }
+}
+
+pub fn Match.new_life(mut m: Match) -> u32 {
+    m.last_life += 1
+    m.last_life
+}
+
+/// Queues an event; when the queue is full it is dropped.
+pub fn Match.emit(mut m: Match, e: Event) {
+    let n = m.event_count.to_u64()
+    if n >= MAX_EVENTS { return }
+    m.events[n] = e
+    m.event_count += 1
+}
+
+/// A random free spot on the ground, away from living players if one turns up.
+fn Match.find_spawn(mut m: Match) -> math.Vec3 {
+    let best = SAFE_SPAWN
+    let best_gap: f32 = -1.0
+    for n in 0..SPAWN_TRIES {
+        let x = between(mut m.random, -SPAWN_REACH, SPAWN_REACH)
+        let z = between(mut m.random, -SPAWN_REACH, SPAWN_REACH)
+        let at = math.Vec3.new(x, 0.0, z)
+        let box = body_at(at, 0.0)
+        for a in 0..3u64 {
+            box.min[a] -= SPAWN_GAP
+            box.max[a] += SPAWN_GAP
+        }
+        if at.length() <= SPAWN_REACH && !hits_block(box) {
+            let gap = SPAWN_FAR
+            for p in m.players {
+                if p.is_alive() { gap = std.f32.min(gap, at.distance(p.pos)) }
+            }
+            if gap > best_gap {
+                best = at
+                best_gap = gap
+            }
+            if gap == SPAWN_FAR { break }
+        }
+    }
+    best
+}
+
+/// Puts the player in `slot` into the arena, facing its centre. The score stays.
+fn Match.spawn(mut m: Match, slot: u64) {
+    let at = m.find_spawn()
+    m.players[slot] = Player {
+        pos: at
+        yaw: wrap_yaw(std.f32.atan2(at.x, at.z))
+        grounded: 1.0
+        health: PLAYER_HEALTH
+        kills: m.players[slot].kills
+        deaths: m.players[slot].deaths
+        active: 1.0
+        ..NO_PLAYER
+    }
+    m.lives[slot] = m.new_life()
+    m.emit(Event { kind: EVENT_SPAWN, position: at, victim: slot.to_f32(), ..NO_EVENT })
+}
+
+pub fn Match.join(mut m: Match, slot: u64) {
+    if slot >= MAX_PLAYERS { return }
+    m.leave(slot)
+    m.spawn(slot)
+}
+
+pub fn Match.leave(mut m: Match, slot: u64) {
+    if slot >= MAX_PLAYERS { return }
+    m.players[slot] = NO_PLAYER
+    m.lives[slot] = 0
+}
+
+/// One step for one player. `rewind` is how long ago the world they aimed at was, in seconds.
+pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, rewind: f32) {
+    if slot >= MAX_PLAYERS { return }
+    if m.players[slot].step(keys, yaw, pitch) { m.shoot(slot, rewind) }
+}
+
+fn Match.shoot(mut m: Match, slot: u64, rewind: f32) {
+    let bodies = [NO_BODY; 60]
+    let ago = std.f32.clamp(finite(rewind) * STEPS_PER_SECOND, 0.0, MAX_REWIND_STEPS)
+    for i in 0..BODY_COUNT { bodies[i] = m.body_ago(i, ago) }
+    let p = m.players[slot]
+    let shot = trace(p.eye(), look_dir(p.yaw, p.pitch), slot, bodies)
+    if shot.kind == EVENT_HIT {
+        shot.kind = m.damage_target(shot.target.to_u64())
+        if shot.kind == EVENT_BURST {
+            m.players[slot].health = std.f32.min(p.health + BURST_HEALTH, PLAYER_HEALTH)
+        }
+    } else if shot.kind == EVENT_WOUND {
+        shot.kind = m.damage_player(slot, shot.victim.to_u64())
+    }
+    m.emit(shot)
+}
+
+fn Match.body_now(m: Match, i: u64) -> Body {
+    if i < MAX_PLAYERS {
+        return Body { at: m.players[i].pos, crouch: m.players[i].crouch, life: m.lives[i] }
+    }
+    Body { at: m.targets[i - MAX_PLAYERS].centre(), crouch: 0.0, life: m.lives[i] }
+}
+
+/// Where body `i` was `ago` steps back; nothing if its current life had not begun.
+fn Match.body_ago(m: Match, i: u64, ago: f32) -> Body {
+    let whole = std.f32.floor(ago)
+    let newer = m.recorded(i, whole.to_u64())
+    let part = ago - whole
+    if part == 0.0 || newer.life == 0 { return newer }
+    let older = m.recorded(i, whole.to_u64() + 1)
+    Body {
+        at: newer.at.lerp(older.at, part)
+        crouch: std.f32.lerp(newer.crouch, older.crouch, part)
+        life: older.life
+    }
+}
+
+/// Body `i` as it was `back` ticks before the latest one; `back` 0 is where it is right now.
+fn Match.recorded(m: Match, i: u64, back: u64) -> Body {
+    let now = m.body_now(i)
+    if back == 0 { return now }
+    if back >= m.ticks || back >= HISTORY { return NO_BODY }
+    let then = m.history[(m.ticks - 1 - back) % HISTORY * BODY_COUNT + i]
+    if then.life == now.life { then } else { NO_BODY }
+}
+
+/// Takes one health from target `i` and returns the event kind.
+fn Match.damage_target(mut m: Match, i: u64) -> f32 {
+    m.targets[i].flash = 1.0
+    m.targets[i].health -= 1
+    if m.targets[i].health > 0 { return EVENT_HIT }
+    m.targets[i].respawn_in = RESPAWN_SECONDS
+    m.lives[MAX_PLAYERS + i] = 0
+    EVENT_BURST
+}
+
+/// Hurts `victim` and returns the event kind.
+fn Match.damage_player(mut m: Match, shooter: u64, victim: u64) -> f32 {
+    m.players[victim].flash = 1.0
+    m.players[victim].health -= DAMAGE
+    if m.players[victim].health > 0.0 { return EVENT_WOUND }
+    m.players[victim].health = 0.0
+    m.players[victim].vel = math.Vec3.ZERO
+    m.players[victim].respawn_in = PLAYER_RESPAWN_SECONDS
+    m.players[victim].deaths += 1.0
+    m.players[shooter].kills += 1.0
+    m.lives[victim] = 0
+    EVENT_KILL
+}
+
+/// One world step: targets, flashes and respawns, then everyone's place goes into the history.
+pub fn Match.tick(mut m: Match) {
+    for i in 0..TARGET_COUNT { m.tick_target(i) }
+    for i in 0..MAX_PLAYERS {
+        if m.players[i].active != 0.0 {
+            m.players[i].flash = std.f32.max(m.players[i].flash - STEP_SECONDS / FLASH_SECONDS, 0.0)
+            if !m.players[i].is_alive() {
+                m.players[i].respawn_in = std.f32.max(m.players[i].respawn_in - STEP_SECONDS, 0.0)
+                if m.players[i].respawn_in == 0.0 { m.spawn(i) }
+            }
+        }
+    }
+    let at = m.ticks % HISTORY * BODY_COUNT
+    for i in 0..BODY_COUNT { m.history[at + i] = m.body_now(i) }
+    m.ticks += 1
+}
+
+pub fn Match.write_players(m: Match, mut out: [f32]) {
+    if out.len() < MAX_PLAYERS * PLAYER_FLOATS { return }
+    for i in 0..MAX_PLAYERS { m.players[i].write(mut out, i * PLAYER_FLOATS) }
+}
+
+/// Writes each target's centre, radius, health, alive, hit flash and age.
+pub fn Match.write_targets(m: Match, mut out: [f32]) {
+    if out.len() < TARGET_COUNT * TARGET_FLOATS { return }
+    for i in 0..TARGET_COUNT {
+        let t = m.targets[i]
+        let at = i * TARGET_FLOATS
+        put_vec(mut out, at, t.centre())
+        out[at + 3] = TARGET_RADIUS
+        out[at + 4] = t.health.to_f32()
+        out[at + 5] = if t.health > 0 { 1.0 } else { 0.0 }
+        out[at + 6] = t.flash
+        out[at + 7] = t.age
+    }
+}
+
+/// Writes the queued events (as many as fit), empties the queue and returns how many it wrote.
+pub fn Match.take_events(mut m: Match, mut out: [f32]) -> u32 {
+    let count = std.num.min(m.event_count.to_u64(), out.len() / EVENT_FLOATS)
+    for i in 0..count { m.events[i].write(mut out, i * EVENT_FLOATS) }
+    m.event_count = 0
+    count.to_u32()
+}

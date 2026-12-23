@@ -1,0 +1,249 @@
+/// One player: the shared state record, walking, sprinting, jumping and collision.
+/// The server and client prediction both run `Player.step`, so they agree bit for bit.
+namespace blood_fps
+
+/// Every step of the game lasts exactly this long.
+pub const STEP_SECONDS: f32 = 0.016666668
+
+pub const KEY_FORWARD: u32 = 1
+pub const KEY_BACK: u32 = 2
+pub const KEY_LEFT: u32 = 4
+pub const KEY_RIGHT: u32 = 8
+pub const KEY_JUMP: u32 = 16
+pub const KEY_SPRINT: u32 = 32
+pub const KEY_FIRE: u32 = 64
+pub const KEY_CROUCH: u32 = 128
+
+pub const EYE_HEIGHT: f32 = 1.7
+pub const PLAYER_HEIGHT: f32 = 1.8
+/// How much lower the eye and the top of the body are when fully crouched.
+pub const CROUCH_DROP: f32 = 0.6
+pub const PLAYER_RADIUS: f32 = 0.35
+pub const PLAYER_HEALTH: f32 = 100.0
+pub const PLAYER_FLOATS: u64 = 17
+
+const WALK_SPEED: f32 = 4.5
+const SPRINT_SPEED: f32 = 7.5
+const CROUCH_SPEED: f32 = 2.2
+const CROUCH_SECONDS: f32 = 0.15
+const GROUND_ACCEL: f32 = 12.0
+const AIR_ACCEL: f32 = 2.0
+const JUMP_SPEED: f32 = 5.0
+const GRAVITY: f32 = 14.0
+const PITCH_LIMIT: f32 = 1.55
+const TAU: f32 = 6.2831855
+/// Rounding slack: a box this far into a face still counts as touching it.
+const SKIN: f32 = 0.001
+const FOV_Y: f32 = 1.2217305
+
+/// `pos` is the point between the feet. Yaw 0 looks down -Z; positive yaw turns left.
+/// The fields are the PLAYER record's 17 floats, in order. An unused slot is all zero.
+@repr(C)
+@derive(Copy)
+pub struct Player {
+    pub pos: math.Vec3
+    pub vel: math.Vec3
+    pub yaw: f32
+    pub pitch: f32
+    pub grounded: f32
+    pub cooldown: f32
+    pub health: f32
+    pub respawn_in: f32
+    pub kills: f32
+    pub deaths: f32
+    pub flash: f32
+    pub active: f32
+    /// 0 standing to 1 fully crouched.
+    pub crouch: f32
+}
+
+pub const NO_PLAYER: Player = Player {
+    pos: math.Vec3.ZERO
+    vel: math.Vec3.ZERO
+    yaw: 0.0
+    pitch: 0.0
+    grounded: 0.0
+    cooldown: 0.0
+    health: 0.0
+    respawn_in: 0.0
+    kills: 0.0
+    deaths: 0.0
+    flash: 0.0
+    active: 0.0
+    crouch: 0.0
+}
+
+/// NaN and infinities become 0, so they can't spread through the state.
+pub fn finite(x: f32) -> f32 { if std.f32.is_finite(x) { x } else { 0.0 } }
+
+pub fn finite_vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(finite(x), finite(y), finite(z)) }
+
+/// Reads the PLAYER record that starts at `at`.
+pub fn Player.read(from: [f32], at: u64) -> Player {
+    Player {
+        pos: finite_vec(from[at], from[at + 1], from[at + 2])
+        vel: finite_vec(from[at + 3], from[at + 4], from[at + 5])
+        yaw: finite(from[at + 6])
+        pitch: finite(from[at + 7])
+        grounded: finite(from[at + 8])
+        cooldown: finite(from[at + 9])
+        health: finite(from[at + 10])
+        respawn_in: finite(from[at + 11])
+        kills: finite(from[at + 12])
+        deaths: finite(from[at + 13])
+        flash: finite(from[at + 14])
+        active: finite(from[at + 15])
+        crouch: std.f32.clamp(finite(from[at + 16]), 0.0, 1.0)
+    }
+}
+
+pub fn Player.write(p: Player, mut out: [f32], at: u64) {
+    put_vec(mut out, at, p.pos)
+    put_vec(mut out, at + 3, p.vel)
+    out[at + 6] = p.yaw
+    out[at + 7] = p.pitch
+    out[at + 8] = p.grounded
+    out[at + 9] = p.cooldown
+    out[at + 10] = p.health
+    out[at + 11] = p.respawn_in
+    out[at + 12] = p.kills
+    out[at + 13] = p.deaths
+    out[at + 14] = p.flash
+    out[at + 15] = p.active
+    out[at + 16] = p.crouch
+}
+
+pub fn put_vec(mut out: [f32], at: u64, v: math.Vec3) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+}
+
+pub fn Player.is_alive(p: Player) -> bool { p.active != 0.0 && p.health > 0.0 }
+
+pub fn look_dir(yaw: f32, pitch: f32) -> math.Vec3 {
+    let c = std.f32.cos(pitch)
+    math.Vec3.new(-std.f32.sin(yaw) * c, std.f32.sin(pitch), -std.f32.cos(yaw) * c)
+}
+
+pub fn wrap_yaw(yaw: f32) -> f32 {
+    let y = yaw - std.f32.floor(yaw / TAU) * TAU
+    // Rounding can leave the range, above all for huge angles.
+    if y >= 0.0 && y < TAU { y } else { 0.0 }
+}
+
+pub fn clamp_pitch(pitch: f32) -> f32 { std.f32.clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT) }
+
+pub fn Player.eye(p: Player) -> math.Vec3 {
+    p.pos.add(math.Vec3.new(0.0, EYE_HEIGHT - CROUCH_DROP * p.crouch, 0.0))
+}
+
+/// The space a player with their feet at `pos` fills; also their hit volume.
+pub fn body_at(pos: math.Vec3, crouch: f32) -> Block {
+    let r = PLAYER_RADIUS
+    Block {
+        min: [pos.x - r, pos.y, pos.z - r]
+        max: [pos.x + r, pos.y + PLAYER_HEIGHT - CROUCH_DROP * crouch, pos.z + r]
+    }
+}
+
+fn axis(keys: u32, plus: u32, minus: u32) -> f32 {
+    let a: f32 = if keys & plus != 0 { 1.0 } else { 0.0 }
+    let b: f32 = if keys & minus != 0 { 1.0 } else { 0.0 }
+    a - b
+}
+
+/// The horizontal velocity the held keys ask for. Diagonals are no faster.
+fn Player.wish_velocity(p: Player, keys: u32) -> math.Vec3 {
+    let s = std.f32.sin(p.yaw)
+    let c = std.f32.cos(p.yaw)
+    let ahead = axis(keys, KEY_FORWARD, KEY_BACK)
+    let side = axis(keys, KEY_RIGHT, KEY_LEFT)
+    let dir = math.Vec3.new(side * c - ahead * s, 0.0, -side * s - ahead * c)
+    let speed = WALK_SPEED
+    if keys & KEY_SPRINT != 0 { speed = SPRINT_SPEED }
+    if keys & KEY_CROUCH != 0 || p.crouch > 0.0 { speed = CROUCH_SPEED }
+    dir.normalize_or_zero().scale(speed)
+}
+
+/// Moves the head towards crouching or standing; a block overhead stops it from rising.
+fn Player.duck(mut p: Player, down: bool) {
+    let change = STEP_SECONDS / CROUCH_SECONDS
+    if down {
+        p.crouch = std.f32.min(p.crouch + change, 1.0)
+    } else if p.crouch > 0.0 {
+        let want = std.f32.min(change, p.crouch) * CROUCH_DROP
+        let rise = travel(body_at(p.pos, p.crouch), 1, want)
+        p.crouch = if rise < want { p.crouch - rise / CROUCH_DROP } else { std.f32.max(p.crouch - change, 0.0) }
+        p.crouch = std.f32.min(p.crouch, 1.0)
+    }
+}
+
+fn Player.walk(mut p: Player, keys: u32, dt: f32) {
+    let wish = p.wish_velocity(keys)
+    let accel = if p.grounded != 0.0 { GROUND_ACCEL } else { AIR_ACCEL }
+    let blend = 1.0f32 - std.f32.exp(-accel * dt)
+    p.vel.x += (wish.x - p.vel.x) * blend
+    p.vel.z += (wish.z - p.vel.z) * blend
+    if p.grounded != 0.0 && keys & KEY_JUMP != 0 {
+        p.vel.y = JUMP_SPEED
+        p.grounded = 0.0
+    }
+    p.vel.y -= GRAVITY * dt
+    // One axis at a time, stopping only the blocked one, so walls slide.
+    let want = p.vel.scale(dt)
+    let x = travel(body_at(p.pos, p.crouch), 0, want.x)
+    p.pos.x += x
+    if x != want.x { p.vel.x = 0.0 }
+    let z = travel(body_at(p.pos, p.crouch), 2, want.z)
+    p.pos.z += z
+    if z != want.z { p.vel.z = 0.0 }
+    let y = travel(body_at(p.pos, p.crouch), 1, want.y)
+    p.pos.y += y
+    p.grounded = if y > want.y { 1.0 } else { 0.0 }
+    if y != want.y { p.vel.y = 0.0 }
+}
+
+/// How much of the move `d` along axis `i` the body can make before it touches something.
+fn travel(body: Block, i: u64, d: f32) -> f32 {
+    let j = (i + 1) % 3
+    let k = (i + 2) % 3
+    let move_by = std.f32.clamp(d, BOUNDS.min[i] - body.min[i], BOUNDS.max[i] - body.max[i])
+    for b in BLOCKS {
+        let beside = body.max[j] <= b.min[j] + SKIN || body.min[j] >= b.max[j] - SKIN
+            || body.max[k] <= b.min[k] + SKIN || body.min[k] >= b.max[k] - SKIN
+        if !beside {
+            let ahead = b.min[i] - body.max[i]
+            let behind = b.max[i] - body.min[i]
+            if d > 0.0 && ahead >= -SKIN { move_by = std.f32.min(move_by, ahead) }
+            if d < 0.0 && behind <= SKIN { move_by = std.f32.max(move_by, behind) }
+        }
+    }
+    move_by
+}
+
+/// One step of movement and weapon with this look. Returns whether the gun fired.
+pub fn Player.step(mut p: Player, keys: u32, yaw: f32, pitch: f32) -> bool {
+    if !p.is_alive() { return false }
+    if std.f32.is_finite(yaw) && std.f32.is_finite(pitch) {
+        p.yaw = wrap_yaw(yaw)
+        p.pitch = clamp_pitch(pitch)
+    }
+    p.duck(keys & KEY_CROUCH != 0)
+    for i in 0..2u64 { p.walk(keys, STEP_SECONDS / 2.0) }
+    p.trigger(keys & KEY_FIRE != 0)
+}
+
+/// Writes the column-major view-projection matrix for WebGL clip space (16 floats).
+pub fn camera(eye: math.Vec3, yaw: f32, pitch: f32, aspect: f32, mut out: [f32]) {
+    if out.len() < 16 { return }
+    let dir = look_dir(wrap_yaw(finite(yaw)), clamp_pitch(finite(pitch)))
+    let view_m = math.Mat4.look_to_rh(eye, dir, math.Vec3.Y)
+    let shape: f32 = if std.f32.is_finite(aspect) && aspect > 0.0 { aspect } else { 1.0 }
+    let m = math.Mat4.perspective_rh_no(FOV_Y, shape, 0.05, 150.0).mul(view_m)
+    let cols = [m.x_axis, m.y_axis, m.z_axis, m.w_axis]
+    for i in 0..4u64 {
+        put_vec(mut out, i * 4, math.Vec3.new(cols[i].x, cols[i].y, cols[i].z))
+        out[i * 4 + 3] = cols[i].w
+    }
+}

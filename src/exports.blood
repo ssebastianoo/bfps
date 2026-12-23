@@ -1,0 +1,78 @@
+/// The WebAssembly interface of the server and the page. The host allocates every buffer.
+/// Blood code can't call `@export` functions, so these only forward.
+namespace blood_fps
+
+@export("fps_arena_floats")
+pub fn export_arena_floats() -> u32 { (ARENA_VERTICES * VERTEX_FLOATS).to_u32() }
+
+@export("fps_arena_mesh")
+pub fn export_arena_mesh(mut out: [f32]) -> u32 { arena_mesh(mut out) }
+
+@export("fps_fighter_size")
+pub fn export_fighter_size() -> u32 { std.mem.size_of<Player>().to_u32() }
+
+@export("fps_fighter_set")
+pub fn export_fighter_set(mut f: Player, record: [f32]) {
+    if record.len() >= PLAYER_FLOATS { f = Player.read(record, 0) }
+}
+
+@export("fps_fighter_get")
+pub fn export_fighter_get(f: Player, mut out: [f32]) {
+    if out.len() >= PLAYER_FLOATS { f.write(mut out, 0) }
+}
+
+@export("fps_step")
+pub fn export_step(mut f: Player, keys: u32, yaw: f32, pitch: f32) -> u32 {
+    if f.step(keys, yaw, pitch) { 1 } else { 0 }
+}
+
+@export("fps_camera")
+pub fn export_camera(x: f32, y: f32, z: f32, yaw: f32, pitch: f32, aspect: f32, mut out: [f32]) {
+    camera(finite_vec(x, y, z), yaw, pitch, aspect, mut out)
+}
+
+@export("fps_trace")
+pub fn export_trace(
+    x: f32, y: f32, z: f32, yaw: f32, pitch: f32,
+    self_slot: u32, players: [f32], targets: [f32], mut out: [f32],
+) {
+    if out.len() < EVENT_FLOATS { return }
+    let bodies = [NO_BODY; 60]
+    read_bodies(players, targets, mut bodies)
+    let dir = look_dir(wrap_yaw(finite(yaw)), clamp_pitch(finite(pitch)))
+    trace(finite_vec(x, y, z), dir, self_slot.to_u64(), bodies).write(mut out, 0)
+}
+
+@export("fps_clear")
+pub fn export_clear(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> u32 {
+    if is_clear(finite_vec(ax, ay, az), finite_vec(bx, by, bz)) { 1 } else { 0 }
+}
+
+@export("fps_match_size")
+pub fn export_match_size() -> u32 { std.mem.size_of<Match>().to_u32() }
+
+@export("fps_match_start")
+pub fn export_match_start(mut m: Match, seed: u32) { m.start(seed) }
+
+@export("fps_match_join")
+pub fn export_match_join(mut m: Match, slot: u32) { m.join(slot.to_u64()) }
+
+@export("fps_match_leave")
+pub fn export_match_leave(mut m: Match, slot: u32) { m.leave(slot.to_u64()) }
+
+@export("fps_match_input")
+pub fn export_match_input(mut m: Match, slot: u32, keys: u32, yaw: f32, pitch: f32, rewind: f32) {
+    m.input(slot.to_u64(), keys, yaw, pitch, rewind)
+}
+
+@export("fps_match_tick")
+pub fn export_match_tick(mut m: Match) { m.tick() }
+
+@export("fps_match_players")
+pub fn export_match_players(m: Match, mut out: [f32]) { m.write_players(mut out) }
+
+@export("fps_match_targets")
+pub fn export_match_targets(m: Match, mut out: [f32]) { m.write_targets(mut out) }
+
+@export("fps_match_events")
+pub fn export_match_events(mut m: Match, mut out: [f32]) -> u32 { m.take_events(mut out) }

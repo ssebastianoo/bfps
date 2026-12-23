@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A small multiplayer first-person shooter written in Blood.">
+<meta name="theme-color" content="#0a0a0a">
+<title>blood fps</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a0a0a'/%3E%3Cpath transform='translate(32 32) scale(.1) translate(-512 -522.75)' fill='%23dc1f3a' d='M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/Anton-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<svg class="filters" width="0" height="0" aria-hidden="true">
+  <filter id="ink" x="-3%" y="-6%" width="106%" height="112%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.035 0.045" numOctaves="3" seed="3"/>
+    <feDisplacementMap in="SourceGraphic" scale="3.5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="stamp-ink" x="-12%" y="-25%" width="124%" height="150%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.055 0.085" numOctaves="2" seed="7"/>
+    <feDisplacementMap in="SourceGraphic" scale="3.4" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<canvas id="view"></canvas>
+
+<div id="hud" hidden>
+  <div id="vignette"></div>
+  <div id="tags"></div>
+  <svg id="aim" viewBox="-20 -20 40 40" aria-hidden="true">
+    <path class="crosshair" d="M-9 0H-4M4 0H9M0-9V-4M0 4V9"/>
+    <path id="marker" d="M-12-12-6-6M12-12 6-6M-12 12-6 6M12 12 6 6"/>
+  </svg>
+  <div id="dead" hidden>
+    <p id="cause" hidden>killed by <span class="stamp"><bdi id="killer"></bdi></span></p>
+    <p class="back">back in <b id="countdown"></b></p>
+  </div>
+  <ol id="feed"></ol>
+  <div id="corner">
+    <div id="chat">
+      <ol id="messages"></ol>
+      <input id="message" maxlength="120" placeholder="message" aria-label="message" autocomplete="off" hidden>
+    </div>
+    <p class="score"><b id="health">0</b> health <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
+  </div>
+</div>
+
+<main id="menu">
+  <div class="sheet">
+    <h1 aria-label="Blood FPS">
+      <svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z"/></svg>
+      <span aria-hidden="true">BLOOD FPS</span>
+    </h1>
+    <p id="lead">
+      a <span class="stamp">free-for-all</span> in an open arena.<br>
+      <span class="stamp">ten hits</span> kill. three seconds later you are back.<br>
+      burst a <span class="stamp">red drop</span> for 25 health.
+    </p>
+    <form id="join">
+      <label id="name-field" hidden>name <input id="name" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
+      <button id="play" class="stamp" disabled>loading</button>
+      <p id="note" hidden>the game goes on without you. you can still be shot.</p>
+    </form>
+    <p id="error" role="alert" hidden></p>
+    <div id="info">
+      <div id="board" hidden>
+        <p><span id="count"></span> <span>kills, deaths</span></p>
+        <ol id="ranks"></ol>
+      </div>
+      <dl>
+        <div><dt>w a s d</dt><dd>move</dd></div>
+        <div><dt>mouse</dt><dd>look</dd></div>
+        <div><dt>click</dt><dd>shoot, or hold</dd></div>
+        <div><dt>space</dt><dd>jump</dd></div>
+        <div><dt>shift</dt><dd>sprint</dd></div>
+        <div><dt>c, ctrl</dt><dd>crouch</dd></div>
+        <div><dt>enter</dt><dd>chat</dd></div>
+        <div><dt>tab</dt><dd>scores, hold</dd></div>
+        <div><dt>m</dt><dd id="sound">mute</dd></div>
+        <div><dt>esc</dt><dd>menu</dd></div>
+      </dl>
+    </div>
+  </div>
+</main>
+</body>
+</html>

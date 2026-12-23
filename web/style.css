@@ -1,0 +1,201 @@
+@font-face {
+  font-family: Anton;
+  src: url("fonts/Anton-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
+:root {
+  color-scheme: dark;
+  --black: #0a0a0a;
+  --red: #dc1f3a;
+  --grey: #8a8a8a;
+  --rule: #2a2a2a;
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+
+html, body { height: 100%; overflow: hidden; background: var(--black); }
+body { color: #fff; font: 14px/1.7 ui-monospace, "SF Mono", Menlo, monospace; }
+canvas { display: block; width: 100vw; height: 100vh; }
+.filters { position: absolute; }
+
+/* HUD */
+
+#hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
+#aim { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px; overflow: visible; fill: none; }
+.crosshair { stroke: #fff; stroke-width: 1.5; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
+#marker { stroke: var(--red); stroke-width: 2.5; opacity: 0; }
+#corner { position: absolute; left: 24px; right: 24px; bottom: 18px; }
+.score { color: var(--grey); font-size: 13px; }
+.score b { color: #fff; }
+.score b:not(:first-child), #muted { margin-left: 2ch; }
+
+
+#vignette { position: absolute; inset: 0; background: radial-gradient(closest-corner, #dc1f3a00 45%, #dc1f3ab3); opacity: 0; }
+
+#tags { position: absolute; inset: 0; overflow: hidden; }
+#tags bdi { position: absolute; left: 0; top: 0; font-size: 12px; text-shadow: 0 0 3px #000, 0 0 3px #000; will-change: transform; }
+
+/* Names come from other players: one line, never taller or wider than expected. */
+bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+
+#dead { position: absolute; top: 30%; width: 100%; font-size: 18px; text-align: center; }
+.back { color: var(--grey); font-size: 14px; }
+.back b { color: #fff; }
+
+#feed { position: absolute; top: 18px; right: 24px; padding: 0; list-style: none; color: var(--grey); font-size: 13px; text-align: right; }
+#feed bdi { color: #fff; }
+#feed .stamp bdi { color: inherit; }
+
+/* Stays in the lower half, clear of the crosshair, the feed and the death text. */
+#chat { max-width: 420px; margin-bottom: 10px; font-size: 13px; line-height: 20px; }
+#messages {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: round(down, 50vh - 106px, 20px);
+  overflow: hidden;
+  padding: 0;
+  list-style: none;
+  text-shadow: 0 0 3px #000, 0 0 3px #000;
+}
+#messages li { flex: none; overflow: clip; overflow-wrap: anywhere; transition: opacity 0.5s; }
+#messages .stamp { text-shadow: none; }
+#messages .old { opacity: 0; }
+#chat.open .old { opacity: 1; }
+#message {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 3px 1ch;
+  border: 0;
+  border-bottom: 2px solid #fff;
+  border-radius: 0;
+  outline: none;
+  background: #131211;
+  color: #fff;
+  font: inherit;
+  user-select: text;
+}
+
+/* hud.js sets the row height and the number of columns. */
+#board { max-width: calc(120px + 300px * var(--columns)); font-size: calc(var(--row) * 0.58); line-height: calc(var(--row) - 1px); cursor: default; }
+#board p { display: flex; justify-content: space-between; color: var(--grey); }
+#ranks { columns: var(--columns); column-gap: 40px; padding: 0; list-style: none; }
+#ranks li { display: flex; height: var(--row); border-top: 1px solid var(--rule); break-inside: avoid; }
+#ranks span { flex: none; width: 4ch; text-align: right; }
+#ranks .rank { width: 3ch; color: var(--grey); text-align: left; }
+#ranks .who { flex: 1; width: auto; min-width: 0; text-align: left; }
+#ranks .who .stamp { padding-right: 0.6ch; }
+#ranks bdi { max-width: 100%; }
+#info .wide { grid-column: 1 / -1; }
+#hud #board {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(100vw - 40px);
+  padding: 12px 16px;
+  transform: translate(-50%, -50%);
+  background: #131211;
+}
+
+/* Menu */
+
+#menu {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  overflow-y: auto;
+  padding: clamp(20px, 5vh, 64px) clamp(20px, 6vw, 96px);
+  background: linear-gradient(90deg, #0a0a0ae6, #0a0a0a73);
+  cursor: pointer;
+  user-select: none;
+}
+.sheet { width: 100%; margin: auto 0; }
+
+h1 {
+  display: flex;
+  gap: 0.15em;
+  margin-bottom: clamp(20px, 5vh, 48px);
+  color: var(--red);
+  font: 400 min(18vw, 27vh, 260px)/0.86 Anton, Impact, sans-serif;
+  white-space: nowrap;
+  filter: url(#ink);
+}
+h1 svg { flex: none; height: 0.86em; fill: currentColor; }
+
+.stamp {
+  position: relative;
+  z-index: 0;
+  padding: 0 0.6ch;
+  color: var(--black);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.stamp::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: 2px;
+  background: #fff;
+  filter: url(#stamp-ink);
+}
+
+#join { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 3ch; margin: clamp(20px, 4vh, 36px) 0; font-size: 18px; }
+#name-field { max-width: 100%; color: var(--grey); }
+#name {
+  width: 18ch;
+  max-width: 100%;
+  margin-left: 1ch;
+  padding: 0.2em 0;
+  border: 0;
+  border-bottom: 2px solid var(--grey);
+  border-radius: 0;
+  outline: none;
+  background: none;
+  color: #fff;
+  font: inherit;
+}
+#name:focus { border-color: #fff; }
+
+#play {
+  padding: 0.35em 0.9ch;
+  border: 0;
+  background: none;
+  font: 700 18px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  cursor: pointer;
+}
+#play:hover::before { background: #d4d4d4; }
+#play:focus-visible { outline: 2px solid #fff; outline-offset: 5px; }
+#play:disabled { padding-left: 0; padding-right: 0; color: var(--grey); cursor: default; }
+#play:disabled::before { content: none; }
+
+#error {
+  max-width: 72ch;
+  max-height: 30vh;
+  overflow: auto;
+  margin: 0 0 clamp(20px, 4vh, 36px);
+  padding-left: 2ch;
+  border-left: 3px solid var(--red);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+}
+
+#note { flex-basis: 100%; color: var(--grey); font-size: 14px; }
+#info { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 24px 48px; align-items: start; max-width: 900px; }
+
+dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  column-gap: 40px;
+  align-content: start;
+  max-width: 740px;
+  font-size: 13px;
+}
+dl div { display: flex; padding: 3px 0; border-top: 1px solid var(--rule); }
+dt { flex: none; width: 11ch; font-weight: 700; }
+dd { color: var(--grey); }

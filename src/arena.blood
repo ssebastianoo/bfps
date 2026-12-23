@@ -1,0 +1,170 @@
+/// The level: an open field of solid blocks. `y = 0` is the ground, the origin is its centre.
+namespace blood_fps
+
+/// An axis-aligned box; the arrays hold x, y and z.
+@derive(Copy)
+pub struct Block {
+    pub min: [f32; 3]
+    pub max: [f32; 3]
+}
+
+/// Where the player can be: above the ground and inside the invisible boundary.
+pub const BOUNDS: Block = Block { min: [-60.0, 0.0, -60.0], max: [60.0, 100.0, 60.0] }
+pub const GROUND_HALF: f32 = 200.0
+pub const BLOCK_COUNT: u64 = 24
+
+/// Blocks may touch but never overlap, so no two visible faces share a plane and flicker.
+/// A jump climbs about 0.89 m: steps are 0.7 m.
+pub const BLOCKS: [Block; 24] = [
+    // Low walls.
+    Block { min: [-10.0, 0.0, 3.0], max: [-5.0, 1.1, 3.6] },
+    Block { min: [5.0, 0.0, 3.0], max: [10.0, 1.1, 3.6] },
+    Block { min: [-4.0, 0.0, -14.5], max: [4.0, 0.7, -13.5] },
+    Block { min: [-20.3, 0.0, 10.0], max: [-19.7, 1.1, 17.0] },
+    Block { min: [21.7, 0.0, 12.0], max: [22.3, 1.1, 19.0] },
+    Block { min: [-14.0, 0.0, -38.0], max: [-7.0, 1.1, -37.4] },
+    // Pillars.
+    Block { min: [-13.0, 0.0, -9.0], max: [-11.6, 5.0, -7.6] },
+    Block { min: [11.6, 0.0, -9.0], max: [13.0, 5.0, -7.6] },
+    Block { min: [-31.0, 0.0, -6.0], max: [-29.4, 7.0, -4.4] },
+    Block { min: [31.4, 0.0, -2.0], max: [33.0, 7.0, -0.4] },
+    Block { min: [4.0, 0.0, -34.0], max: [5.6, 6.0, -32.4] },
+    Block { min: [-7.0, 0.0, 34.0], max: [-5.6, 5.0, 35.4] },
+    // Stacked crates.
+    Block { min: [-20.0, 0.0, -25.0], max: [-17.0, 0.7, -22.0] },
+    Block { min: [-19.4, 0.7, -24.6], max: [-17.8, 1.4, -23.0] },
+    Block { min: [8.0, 0.0, 24.0], max: [11.0, 0.7, 27.0] },
+    Block { min: [9.0, 0.7, 24.6], max: [10.6, 1.4, 26.2] },
+    // Two steps up to a platform.
+    Block { min: [13.0, 0.0, -26.0], max: [15.0, 0.7, -23.0] },
+    Block { min: [15.0, 0.0, -26.0], max: [17.0, 1.4, -23.0] },
+    Block { min: [17.0, 0.0, -27.0], max: [23.0, 2.1, -22.0] },
+    // A slab on two legs, low enough to bump into from below, with two steps up.
+    Block { min: [-35.0, 0.0, 22.0], max: [-34.0, 1.9, 26.0] },
+    Block { min: [-28.0, 0.0, 22.0], max: [-27.0, 1.9, 26.0] },
+    Block { min: [-35.4, 1.9, 21.6], max: [-26.6, 2.1, 26.4] },
+    Block { min: [-26.6, 0.0, 22.0], max: [-24.6, 1.4, 26.0] },
+    Block { min: [-24.6, 0.0, 22.0], max: [-22.6, 0.7, 26.0] },
+]
+
+/// Whether the insides of two boxes overlap; touching does not count.
+pub fn Block.overlaps(a: Block, b: Block) -> bool {
+    for i in 0..3u64 {
+        if a.max[i] <= b.min[i] || a.min[i] >= b.max[i] { return false }
+    }
+    true
+}
+
+pub fn hits_block(box: Block) -> bool {
+    for b in BLOCKS {
+        if box.overlaps(b) { return true }
+    }
+    false
+}
+
+@derive(Copy)
+pub struct Hit {
+    pub distance: f32
+    pub normal: math.Vec3
+}
+
+/// Where a ray enters the box, in lengths of `dir`. A ray that starts inside hits at 0, facing back.
+pub fn Block.ray(b: Block, from: math.Vec3, dir: math.Vec3) -> Option<Hit> {
+    let start = [from.x, from.y, from.z]
+    let along = [dir.x, dir.y, dir.z]
+    let near: f32 = 0.0
+    let far = std.f32.INFINITY
+    let normal: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 {
+        if along[i] == 0.0 {
+            if start[i] <= b.min[i] || start[i] >= b.max[i] { return .None }
+        } else {
+            let a = (b.min[i] - start[i]) / along[i]
+            let z = (b.max[i] - start[i]) / along[i]
+            if std.f32.min(a, z) >= near {
+                near = std.f32.min(a, z)
+                normal = [0.0, 0.0, 0.0]
+                normal[i] = -std.f32.signum(along[i])
+            }
+            far = std.f32.min(far, std.f32.max(a, z))
+        }
+    }
+    if near >= far { return .None }
+    let n = math.Vec3.new(normal[0], normal[1], normal[2])
+    if n == math.Vec3.ZERO { n = dir.neg().normalize_or_zero() }
+    .Some(Hit { distance: near, normal: n })
+}
+
+/// The nearest block or ground hit within `range`. `dir` has length 1.
+pub fn ray_world(from: math.Vec3, dir: math.Vec3, range: f32) -> Option<Hit> {
+    let best = Hit { distance: range, normal: math.Vec3.ZERO }
+    if dir.y < 0.0 && -from.y / dir.y <= range {
+        best = Hit { distance: -from.y / dir.y, normal: math.Vec3.Y }
+    }
+    for b in BLOCKS {
+        if b.ray(from, dir) is .Some(hit) && hit.distance < best.distance { best = hit }
+    }
+    if best.normal == math.Vec3.ZERO { .None } else { .Some(best) }
+}
+
+/// Whether no block is between two points.
+pub fn is_clear(a: math.Vec3, b: math.Vec3) -> bool {
+    for block in BLOCKS {
+        if block.ray(a, b.sub(a)) is .Some(hit) && hit.distance < 1.0 { return false }
+    }
+    true
+}
+
+/// Position (3), outward normal (3), a UV in metres (2) and the face's size in metres (2).
+pub const VERTEX_FLOATS: u64 = 10
+/// Six faces per block, plus the ground, at six vertices each.
+pub const ARENA_VERTICES: u64 = (BLOCK_COUNT * 6 + 1) * 6
+
+/// Writes two triangles covering `origin`, `origin + u`, `origin + u + v`, `origin + v`.
+/// Wound counter-clockwise when seen from the side `u x v` points to.
+fn put_quad(mut out: [f32], quad: u64, origin: math.Vec3, u: math.Vec3, v: math.Vec3) {
+    let n = u.cross(v).normalize_or_zero()
+    let ul = u.length()
+    let vl = v.length()
+    let us: [f32; 6] = [0.0, 1.0, 1.0, 0.0, 1.0, 0.0]
+    let vs: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+    for i in 0..6u64 {
+        let p = origin.add(u.scale(us[i])).add(v.scale(vs[i]))
+        let at = (quad * 6 + i) * VERTEX_FLOATS
+        out[at] = p.x
+        out[at + 1] = p.y
+        out[at + 2] = p.z
+        out[at + 3] = n.x
+        out[at + 4] = n.y
+        out[at + 5] = n.z
+        out[at + 6] = us[i] * ul
+        out[at + 7] = vs[i] * vl
+        out[at + 8] = ul
+        out[at + 9] = vl
+    }
+}
+
+fn put_block(mut out: [f32], quad: u64, b: Block) {
+    let lo = math.Vec3.new(b.min[0], b.min[1], b.min[2])
+    let hi = math.Vec3.new(b.max[0], b.max[1], b.max[2])
+    let right = math.Vec3.new(hi.x - lo.x, 0.0, 0.0)
+    let up = math.Vec3.new(0.0, hi.y - lo.y, 0.0)
+    let back = math.Vec3.new(0.0, 0.0, hi.z - lo.z)
+    // Top, bottom, then the sides facing +Z, -Z, +X and -X.
+    put_quad(mut out, quad, math.Vec3.new(lo.x, hi.y, hi.z), right, back.neg())
+    put_quad(mut out, quad + 1, lo, right, back)
+    put_quad(mut out, quad + 2, math.Vec3.new(lo.x, lo.y, hi.z), right, up)
+    put_quad(mut out, quad + 3, math.Vec3.new(hi.x, lo.y, lo.z), right.neg(), up)
+    put_quad(mut out, quad + 4, math.Vec3.new(hi.x, lo.y, hi.z), back.neg(), up)
+    put_quad(mut out, quad + 5, lo, back, up)
+}
+
+/// Fills `out` with the arena's triangles and returns the vertex count (0 if `out` is too small).
+pub fn arena_mesh(mut out: [f32]) -> u32 {
+    if out.len() < ARENA_VERTICES * VERTEX_FLOATS { return 0 }
+    let g = GROUND_HALF
+    let right = math.Vec3.new(2.0 * g, 0.0, 0.0)
+    put_quad(mut out, 0, math.Vec3.new(-g, 0.0, g), right, math.Vec3.new(0.0, 0.0, -2.0 * g))
+    for i in 0..BLOCK_COUNT { put_block(mut out, 1 + i * 6, BLOCKS[i]) }
+    ARENA_VERTICES.to_u32()
+}

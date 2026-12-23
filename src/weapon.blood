@@ -1,0 +1,126 @@
+/// The gun: fire rate, and the hitscan ray that both the server and the client's guess use.
+namespace blood_fps
+
+pub const RANGE: f32 = 100.0
+pub const SHOT_SECONDS: f32 = 0.125
+
+pub const EVENT_FLOATS: u64 = 10
+pub const EVENT_WORLD: f32 = 1.0
+pub const EVENT_MISS: f32 = 2.0
+pub const EVENT_HIT: f32 = 3.0
+pub const EVENT_BURST: f32 = 4.0
+pub const EVENT_RESPAWN: f32 = 5.0
+pub const EVENT_WOUND: f32 = 6.0
+pub const EVENT_KILL: f32 = 7.0
+pub const EVENT_SPAWN: f32 = 8.0
+
+/// `target` is a target index; `shooter` and `victim` are player slots. -1 means none.
+@repr(C)
+@derive(Copy)
+pub struct Event {
+    pub kind: f32
+    pub position: math.Vec3
+    pub normal: math.Vec3
+    pub target: f32
+    pub shooter: f32
+    pub victim: f32
+}
+
+pub const NO_EVENT: Event = Event {
+    kind: 0.0
+    position: math.Vec3.ZERO
+    normal: math.Vec3.ZERO
+    target: -1.0
+    shooter: -1.0
+    victim: -1.0
+}
+
+pub fn Event.write(e: Event, mut out: [f32], at: u64) {
+    out[at] = e.kind
+    put_vec(mut out, at + 1, e.position)
+    put_vec(mut out, at + 4, e.normal)
+    out[at + 7] = e.target
+    out[at + 8] = e.shooter
+    out[at + 9] = e.victim
+}
+
+/// Counts the gun down one step and returns whether it fires.
+pub fn Player.trigger(mut p: Player, fire: bool) -> bool {
+    let waiting = p.cooldown > 0.0
+    p.cooldown -= STEP_SECONDS
+    if p.cooldown > 0.0 { return false }
+    // Time left over from the wait counts towards the next shot, so held fire keeps its rate.
+    let spare = if waiting { p.cooldown } else { 0.0 }
+    p.cooldown = if fire { SHOT_SECONDS + spare } else { 0.0 }
+    fire
+}
+
+/// Something a shot can hit: a player's feet or a target's centre. `life` tells one life of a
+/// slot from the next; 0 means nothing is there.
+@repr(C)
+@derive(Copy)
+pub struct Body {
+    pub at: math.Vec3
+    pub crouch: f32
+    pub life: u32
+}
+
+pub const NO_BODY: Body = Body { at: math.Vec3.ZERO, crouch: 0.0, life: 0 }
+
+pub const MAX_PLAYERS: u64 = 50
+/// The players' slots, then the targets.
+pub const BODY_COUNT: u64 = MAX_PLAYERS + TARGET_COUNT
+
+/// What one shot hits first: the world, a player other than `shooter`, a target, or nothing.
+pub fn trace(eye: math.Vec3, dir: math.Vec3, shooter: u64, bodies: [Body]) -> Event {
+    let nearest = RANGE
+    let shot = Event { kind: EVENT_MISS, shooter: shooter.to_f32(), ..NO_EVENT }
+    if ray_world(eye, dir, RANGE) is .Some(hit) {
+        nearest = hit.distance
+        shot.kind = EVENT_WORLD
+        shot.normal = hit.normal
+    }
+    for i in 0..MAX_PLAYERS {
+        if i != shooter && bodies[i].life != 0
+            && body_at(bodies[i].at, bodies[i].crouch).ray(eye, dir) is .Some(hit) && hit.distance < nearest {
+            nearest = hit.distance
+            shot.kind = EVENT_WOUND
+            shot.normal = hit.normal
+            shot.victim = i.to_f32()
+        }
+    }
+    for i in 0..TARGET_COUNT {
+        let b = bodies[MAX_PLAYERS + i]
+        if b.life != 0 && ray_target(b.at, eye, dir) is .Some(distance) && distance < nearest {
+            nearest = distance
+            shot.kind = EVENT_HIT
+            shot.normal = eye.add(dir.scale(distance)).sub(b.at).normalize_or_zero()
+            shot.victim = -1.0
+            shot.target = i.to_f32()
+        }
+    }
+    shot.position = eye.add(dir.scale(nearest))
+    shot
+}
+
+/// The bodies in PLAYERS and TARGETS records, as a client sees them.
+pub fn read_bodies(players: [f32], targets: [f32], mut bodies: [Body]) {
+    if players.len() >= MAX_PLAYERS * PLAYER_FLOATS {
+        for i in 0..MAX_PLAYERS {
+            let p = Player.read(players, i * PLAYER_FLOATS)
+            if p.is_alive() { bodies[i] = Body { at: p.pos, crouch: p.crouch, life: 1 } }
+        }
+    }
+    if targets.len() >= TARGET_COUNT * TARGET_FLOATS {
+        for i in 0..TARGET_COUNT {
+            let at = i * TARGET_FLOATS
+            if targets[at + 5] > 0.0 {
+                bodies[MAX_PLAYERS + i] = Body {
+                    at: finite_vec(targets[at], targets[at + 1], targets[at + 2])
+                    crouch: 0.0
+                    life: 1
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,111 @@
+/// Floating targets: placement, bobbing, damage and respawning.
+namespace blood_fps
+
+pub const TARGET_COUNT: u64 = 10
+pub const TARGET_FLOATS: u64 = 8
+pub const TARGET_RADIUS: f32 = 0.45
+pub const TARGET_HEALTH: u32 = 3
+pub const RESPAWN_SECONDS: f32 = 2.0
+pub const FLASH_SECONDS: f32 = 0.15
+
+const BOB_HEIGHT: f32 = 0.2
+const BOB_SPEED: f32 = 1.4
+/// Centres stay between these heights while bobbing.
+const TARGET_LOW: f32 = 1.2
+const TARGET_HIGH: f32 = 3.5
+/// Targets and players appear within this distance of the centre.
+pub const SPAWN_REACH: f32 = 45.0
+const PLAYER_GAP: f32 = 6.0
+const TARGET_GAP: f32 = 4.0
+const BLOCK_GAP: f32 = 0.2
+pub const SPAWN_TRIES: u64 = 32
+
+/// Dead when `health` is 0. `home` is the middle of the bobbing.
+@repr(C)
+@derive(Copy)
+pub struct Target {
+    pub home: math.Vec3
+    pub health: u32
+    pub flash: f32
+    pub age: f32
+    pub respawn_in: f32
+}
+
+pub const NO_TARGET: Target = Target { home: math.Vec3.ZERO, health: 0, flash: 0.0, age: 0.0, respawn_in: 0.0 }
+
+pub fn Target.centre(t: Target) -> math.Vec3 {
+    t.home.add(math.Vec3.new(0.0, std.f32.sin(t.age * BOB_SPEED) * BOB_HEIGHT, 0.0))
+}
+
+/// The distance at which a ray enters a target at `centre`; 0 if it starts inside. `dir` has length 1.
+pub fn ray_target(centre: math.Vec3, from: math.Vec3, dir: math.Vec3) -> Option<f32> {
+    let to = centre.sub(from)
+    let r2 = TARGET_RADIUS * TARGET_RADIUS
+    if to.length_sq() <= r2 { return .Some(0.0) }
+    let along = to.dot(dir)
+    let miss = to.sub(dir.scale(along)).length_sq()
+    if along < 0.0 || miss > r2 { return .None }
+    .Some(along - std.f32.sqrt(r2 - miss))
+}
+
+/// The next random number in 0..1 (splitmix32).
+fn next_random(mut state: u32) -> f32 {
+    state = state.wrapping_add(0x9E3779B9)
+    let x = state
+    x = (x ^ (x >> 16)).wrapping_mul(0x21F0AAAD)
+    x = (x ^ (x >> 15)).wrapping_mul(0x735A2D97)
+    x = x ^ (x >> 15)
+    (x >> 8).to_f32() / 16777216.0
+}
+
+pub fn between(mut state: u32, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * next_random(mut state) }
+
+/// Whether a target can live at `home`, bobbing included.
+fn is_free(m: Match, home: math.Vec3) -> bool {
+    let flat = math.Vec3.new(home.x, 0.0, home.z)
+    if flat.length() > SPAWN_REACH { return false }
+    for p in m.players {
+        let feet = math.Vec3.new(p.pos.x, 0.0, p.pos.z)
+        if p.is_alive() && flat.distance(feet) < PLAYER_GAP { return false }
+    }
+    for t in m.targets {
+        if home.distance(t.home) < TARGET_GAP { return false }
+    }
+    let side = TARGET_RADIUS + BLOCK_GAP
+    let tall = side + BOB_HEIGHT
+    !hits_block(Block {
+        min: [home.x - side, home.y - tall, home.z - side]
+        max: [home.x + side, home.y + tall, home.z + side]
+    })
+}
+
+/// Brings target `i` back at a random free place. If every try fails it stays dead until the next tick.
+pub fn Match.respawn_target(mut m: Match, i: u64) -> bool {
+    for n in 0..SPAWN_TRIES {
+        let x = between(mut m.random, -SPAWN_REACH, SPAWN_REACH)
+        let y = between(mut m.random, TARGET_LOW + BOB_HEIGHT, TARGET_HIGH - BOB_HEIGHT)
+        let z = between(mut m.random, -SPAWN_REACH, SPAWN_REACH)
+        let home = math.Vec3.new(x, y, z)
+        if is_free(m, home) {
+            m.targets[i] = Target { home, health: TARGET_HEALTH, ..NO_TARGET }
+            m.lives[MAX_PLAYERS + i] = m.new_life()
+            return true
+        }
+    }
+    false
+}
+
+pub fn Match.tick_target(mut m: Match, i: u64) {
+    let t = m.targets[i]
+    t.flash = std.f32.max(t.flash - STEP_SECONDS / FLASH_SECONDS, 0.0)
+    if t.health > 0 { t.age += STEP_SECONDS } else { t.respawn_in -= STEP_SECONDS }
+    m.targets[i] = t
+    if t.health == 0 && t.respawn_in <= 0.0 && m.respawn_target(i) {
+        m.emit(Event {
+            kind: EVENT_RESPAWN
+            position: m.targets[i].centre()
+            target: i.to_f32()
+            ..NO_EVENT
+        })
+    }
+}

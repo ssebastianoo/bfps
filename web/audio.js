@@ -1,0 +1,144 @@
+// Short synthesized sounds, one set per game event.
+
+import { PLAYER_FLOATS } from './net.js'
+
+const VOLUME = 0.5
+
+export function createAudio() {
+  let context, master, noise
+  let muted = false
+
+  function create() {
+    context = new AudioContext()
+    master = context.createGain()
+    master.gain.value = muted ? 0 : VOLUME
+    const compressor = context.createDynamicsCompressor()
+    compressor.threshold.value = -20
+    compressor.ratio.value = 6
+    master.connect(compressor).connect(context.destination)
+
+    noise = context.createBuffer(1, context.sampleRate / 5, context.sampleRate)
+    const samples = noise.getChannelData(0)
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+  }
+
+  // Plays a source through a gain that rises for "attack" seconds and then dies away.
+  function play(output, source, volume, attack, seconds, filter) {
+    const now = context.currentTime
+    const gain = context.createGain()
+    gain.gain.setValueAtTime(0.0001, now)
+    gain.gain.exponentialRampToValueAtTime(volume, now + attack)
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + seconds)
+    if (filter) source.connect(filter).connect(gain)
+    else source.connect(gain)
+    gain.connect(output)
+    source.start(now)
+    source.stop(now + seconds)
+  }
+
+  function tone(output, type, from, to, volume, seconds, attack = 0.002) {
+    const oscillator = context.createOscillator()
+    oscillator.type = type
+    oscillator.frequency.setValueAtTime(from, context.currentTime)
+    oscillator.frequency.exponentialRampToValueAtTime(to, context.currentTime + seconds)
+    play(output, oscillator, volume, attack, seconds)
+  }
+
+  function hiss(output, from, to, volume, seconds) {
+    const source = context.createBufferSource()
+    source.buffer = noise
+    const filter = context.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.setValueAtTime(from, context.currentTime)
+    filter.frequency.exponentialRampToValueAtTime(to, context.currentTime + seconds)
+    play(output, source, volume, 0.002, seconds, filter)
+  }
+
+  // An output that sounds as if it were at this point: quieter with distance, panned left or right.
+  function placed(x, z, view) {
+    const dx = x - view[0]
+    const dz = z - view[2]
+    const distance = Math.hypot(dx, dz)
+    const gain = context.createGain()
+    gain.gain.value = 0.7 / (1 + distance / 10)
+    const panner = context.createStereoPanner()
+    const right = dx * Math.cos(view[3]) - dz * Math.sin(view[3])
+    panner.pan.value = 0.8 * right / Math.max(distance, 1)
+    gain.connect(panner).connect(master)
+    return gain
+  }
+
+  function shot(output) {
+    const pitch = 0.94 + Math.random() * 0.12
+    hiss(output, 2200 * pitch, 250, 0.3, 0.09)
+    tone(output, 'sine', 170 * pitch, 55, 0.4, 0.1)
+  }
+
+  function burst(output) {
+    tone(output, 'triangle', 620, 110, 0.4, 0.26)
+    hiss(output, 1400, 120, 0.35, 0.18)
+  }
+
+  function hitPlayer() {
+    tone(master, 'triangle', 1500, 1100, 0.2, 0.05)
+    tone(master, 'sine', 420, 240, 0.35, 0.07)
+  }
+
+  function killPlayer() {
+    burst(master)
+    tone(master, 'triangle', 1480, 1470, 0.16, 0.3)
+    tone(master, 'triangle', 990, 980, 0.16, 0.3)
+  }
+
+  function hurt() {
+    tone(master, 'sine', 150, 60, 0.6, 0.18)
+    hiss(master, 700, 150, 0.35, 0.12)
+  }
+
+  function die() {
+    tone(master, 'triangle', 330, 40, 0.55, 0.8)
+    hiss(master, 600, 80, 0.4, 0.19)
+  }
+
+  return {
+    // Browsers only allow sound after a click or key press.
+    start() {
+      if (!context) create()
+      context.resume()
+    },
+    onEvent(event, { slot, view, players }) {
+      if (!context) return
+      const [kind, x, , z] = event
+      const shooter = event[8]
+      const victim = event[9]
+      if (kind === 5) tone(placed(x, z, view), 'sine', 220, 330, 0.05, 0.35, 0.12)
+      if (kind === 8 && victim === slot) tone(master, 'sine', 220, 330, 0.08, 0.35, 0.12)
+      if (shooter < 0) return
+
+      if (shooter === slot) {
+        // The shot itself is heard at once, what it hit when the server confirms it.
+        if (event[10] !== 1) shot(master)
+        else if (kind === 3) tone(master, 'triangle', 1150, 850, 0.22, 0.06)
+        else if (kind === 4) burst(master)
+        else if (kind === 6) hitPlayer()
+        else if (kind === 7) killPlayer()
+        return
+      }
+      shot(placed(players[shooter * PLAYER_FLOATS], players[shooter * PLAYER_FLOATS + 2], view))
+      if (kind === 6 && victim === slot) hurt()
+      else if (kind === 7 && victim === slot) die()
+      else if (kind === 4 || kind === 7) burst(placed(x, z, view))
+    },
+    heal() {
+      if (context) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)
+    },
+    message() {
+      if (context) tone(master, 'sine', 1250, 1200, 0.05, 0.05)
+    },
+    toggleMuted() {
+      muted = !muted
+      master?.gain.setTargetAtTime(muted ? 0 : VOLUME, context.currentTime, 0.01)
+      return muted
+    },
+  }
+}

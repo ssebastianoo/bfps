@@ -1,0 +1,8 @@
+/// `blood_fps`: first-person game simulation, compiled to WebAssembly.
+Package {
+    name: "blood_fps"
+    src: "src"
+    toolchain: "0.0.21"
+    deps: [Dep { name: "math", source: .Blood }]
+    ffi: Ffi { symbols: ["fps_*"] }
+}

@@ -1,0 +1,675 @@
+namespace blood_fps
+
+fn run(mut p: Player, keys: u32, steps: u64) {
+    for i in 0..steps { p.step(keys, p.yaw, p.pitch) }
+}
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+fn player_at(x: f32, y: f32, z: f32) -> Player {
+    Player { pos: math.Vec3.new(x, y, z), grounded: 1.0, health: PLAYER_HEALTH, active: 1.0, ..NO_PLAYER }
+}
+
+fn floats(n: u64) -> Vec<f32> { [0.0f32 for i in 0..n] }
+
+/// Whether the player is out of bounds or more than rounding error inside a block.
+fn is_stuck(p: Player) -> bool {
+    let b = body_at(p.pos, p.crouch)
+    let e: f32 = 0.002
+    for i in 0..3u64 {
+        // Written so that NaN counts as stuck.
+        if !(b.min[i] >= BOUNDS.min[i] - e && b.max[i] <= BOUNDS.max[i] + e) { return true }
+        b.min[i] += e
+        b.max[i] -= e
+    }
+    hits_block(b)
+}
+
+/// A match filled with junk first, as the host's memory may be.
+fn started(seed: u32) -> Match {
+    let m = Match {
+        players: [player_at(1.0, 2.0, 3.0); 50]
+        targets: [Target { health: 9, ..NO_TARGET }; 10]
+        lives: [7; 60]
+        last_life: 99
+        history: [Body { at: math.Vec3.ZERO, crouch: 0.0, life: 3 }; 1500]
+        ticks: 12345
+        events: [NO_EVENT; 128]
+        event_count: 77
+        random: 5
+    }
+    m.start(seed)
+    m
+}
+
+/// Players 0 at z 14 and 1 at z 9, both facing -Z, no targets, no queued events.
+fn duel() -> Match {
+    let m = started(1)
+    for i in 0..TARGET_COUNT {
+        m.targets[i] = Target { respawn_in: 1000.0, ..NO_TARGET }
+        m.lives[MAX_PLAYERS + i] = 0
+    }
+    m.join(0)
+    m.join(1)
+    place(mut m, 0, 0.0, 14.0)
+    place(mut m, 1, 0.0, 9.0)
+    m.event_count = 0
+    m
+}
+
+fn place(mut m: Match, slot: u64, x: f32, z: f32) {
+    m.players[slot].pos = math.Vec3.new(x, 0.0, z)
+}
+
+/// Fires once from `slot`, straight along `yaw`, and returns the shot's event.
+fn fire(mut m: Match, slot: u64, yaw: f32, rewind: f32) -> Event {
+    m.event_count = 0
+    m.players[slot].cooldown = 0.0
+    m.input(slot, KEY_FIRE, yaw, 0.0, rewind)
+    assert m.event_count == 1
+    m.events[0]
+}
+
+fn put_target(mut m: Match, i: u64, x: f32, z: f32) {
+    m.targets[i] = Target { home: math.Vec3.new(x, EYE_HEIGHT, z), health: TARGET_HEALTH, ..NO_TARGET }
+    m.lives[MAX_PLAYERS + i] = m.new_life()
+}
+
+test "forward walks towards -Z and stops at a wall" {
+    let p = player_at(7.0, 0.0, 6.0)
+    run(mut p, KEY_FORWARD, 15)
+    assert p.pos.z < 5.5 && near(p.pos.x, 7.0)
+    run(mut p, KEY_FORWARD, 200)
+    assert near(p.pos.z, 3.6 + PLAYER_RADIUS) && p.vel.z == 0.0
+}
+
+test "turning right makes forward +X" {
+    let p = player_at(0.0, 0.0, 14.0)
+    p.yaw = -1.5707964
+    run(mut p, KEY_FORWARD, 30)
+    assert p.pos.x > 1.0 && near(p.pos.z, 14.0)
+}
+
+test "blocks slide" {
+    let p = player_at(7.0, 0.0, 4.5)
+    run(mut p, KEY_FORWARD, 60)
+    let x = p.pos.x
+    run(mut p, KEY_FORWARD | KEY_LEFT, 20)
+    assert near(p.pos.z, 3.6 + PLAYER_RADIUS)
+    assert p.pos.x < x - 0.5
+}
+
+test "the boundary stops the player and slides" {
+    let p = player_at(58.0, 0.0, 50.0)
+    run(mut p, KEY_RIGHT, 200)
+    assert near(p.pos.x, 60.0 - PLAYER_RADIUS)
+    run(mut p, KEY_RIGHT | KEY_FORWARD, 30)
+    assert near(p.pos.x, 60.0 - PLAYER_RADIUS) && p.pos.z < 49.0
+}
+
+test "a jump leaves the ground and lands" {
+    let p = player_at(0.0, 0.0, 14.0)
+    run(mut p, KEY_JUMP, 5)
+    assert p.pos.y > 0.2 && p.grounded == 0.0
+    run(mut p, 0, 90)
+    assert p.pos.y == 0.0 && p.grounded == 1.0
+}
+
+test "jumping forward climbs the steps to the platform" {
+    let p = player_at(11.5, 0.0, -24.5)
+    p.yaw = -1.5707964
+    run(mut p, KEY_FORWARD, 60)
+    assert p.pos.y == 0.0 && near(p.pos.x, 13.0 - PLAYER_RADIUS)
+    for i in 0..400u64 {
+        if p.pos.x < 20.0 { run(mut p, KEY_FORWARD | KEY_JUMP, 1) }
+    }
+    run(mut p, 0, 90)
+    assert near(p.pos.y, 2.1) && p.grounded == 1.0
+    // Standing still stays put.
+    for i in 0..60u64 {
+        run(mut p, 0, 1)
+        assert near(p.pos.y, 2.1) && p.grounded == 1.0
+    }
+}
+
+test "the head bumps into a slab" {
+    let p = player_at(-31.0, 0.0, 24.0)
+    let top: f32 = 0.0
+    run(mut p, KEY_JUMP, 1)
+    for i in 0..60u64 {
+        run(mut p, 0, 1)
+        top = std.f32.max(top, p.pos.y)
+        assert !is_stuck(p)
+    }
+    assert near(top, 1.9 - PLAYER_HEIGHT)
+    assert p.pos.y == 0.0 && p.grounded == 1.0
+}
+
+test "the look is wrapped, clamped and ignores bad numbers" {
+    let p = player_at(0.0, 0.0, 14.0)
+    p.step(0, -1.0, 9.0)
+    assert near(p.yaw, TAU - 1.0) && p.pitch == PITCH_LIMIT
+    p.step(0, 0.5, 0.25)
+    p.step(0, std.f32.NAN, 0.0)
+    p.step(0, 0.0, std.f32.INFINITY)
+    assert p.yaw == 0.5 && p.pitch == 0.25
+    for y in [1.0e30f32, -1.0e30, -1.0e-9, std.f32.MAX] {
+        let once = wrap_yaw(y)
+        assert once >= 0.0 && once < TAU && wrap_yaw(once) == once
+    }
+}
+
+test "any input keeps the player out of blocks and inside the boundary" (seed: u64, mut random: std.Tape) {
+    // Start above a random block, or in a corner, and wander.
+    let n = random.pick(BLOCK_COUNT + 1)
+    let p = player_at(59.0, 0.0, 59.0)
+    if n < BLOCK_COUNT {
+        let b = BLOCKS[n]
+        p = player_at((b.min[0] + b.max[0]) / 2.0, 7.5, (b.min[2] + b.max[2]) / 2.0)
+    }
+    for i in 0..60u64 {
+        p.yaw = random.pick(700).to_f32() / 100.0
+        let keys = random.pick(256).to_u32()
+        for k in 0..random.pick(40) {
+            run(mut p, keys, 1)
+            assert !is_stuck(p)
+        }
+    }
+}
+
+fn crouched(p: Player) -> Player { Player { crouch: 1.0, ..p } }
+
+test "crouching takes 0.15 s, lowers the eye and is slow even when sprinting" {
+    let p = player_at(0.0, 0.0, 14.0)
+    run(mut p, KEY_CROUCH, 4)
+    assert p.crouch > 0.4 && p.crouch < 0.5
+    run(mut p, KEY_CROUCH, 5)
+    assert p.crouch == 1.0 && near(p.eye().y, 1.1) && p.pos.y == 0.0
+    run(mut p, KEY_CROUCH | KEY_FORWARD | KEY_SPRINT, 90)
+    assert near(p.vel.z, -2.2)
+    // Still slow while standing up.
+    run(mut p, KEY_FORWARD | KEY_SPRINT, 8)
+    assert p.crouch > 0.0 && near(p.vel.z, -2.2)
+    run(mut p, KEY_FORWARD | KEY_SPRINT, 90)
+    assert p.crouch == 0.0 && near(p.eye().y, 1.7) && near(p.vel.z, -7.5)
+}
+
+test "a player can't stand up into the slab" {
+    // The slab leaves room to stand on the ground, so jump crouched and let go in the air.
+    let p = crouched(player_at(-31.0, 0.0, 24.0))
+    run(mut p, KEY_CROUCH | KEY_JUMP, 1)
+    while p.vel.y > 0.0 { run(mut p, KEY_CROUCH, 1) }
+    assert near(p.pos.y, 0.7)
+    let steps: u64 = 0
+    while p.crouch > 0.0 && steps < 100 {
+        run(mut p, 0, 1)
+        steps += 1
+        assert !is_stuck(p)
+        assert body_at(p.pos, p.crouch).max[1] < 1.901
+    }
+    // Nine steps in the open.
+    assert steps > 12 && steps < 40
+    run(mut p, 0, 30)
+    assert p.crouch == 0.0 && p.pos.y == 0.0 && p.grounded == 1.0
+}
+
+test "blocks never overlap, and stay in bounds and off the safe spawn" {
+    assert BLOCKS.len() == BLOCK_COUNT
+    for i in 0..BLOCK_COUNT {
+        for a in 0..3u64 {
+            assert BLOCKS[i].min[a] < BLOCKS[i].max[a]
+            assert BLOCKS[i].min[a] >= BOUNDS.min[a] && BLOCKS[i].max[a] <= BOUNDS.max[a]
+        }
+        for j in 0..i { assert !BLOCKS[i].overlaps(BLOCKS[j]) }
+    }
+    assert !hits_block(body_at(SAFE_SPAWN, 0.0))
+}
+
+test "every mesh face points outwards and winds counter-clockwise" {
+    let out = floats(ARENA_VERTICES * VERTEX_FLOATS)
+    assert arena_mesh(mut out).to_u64() == ARENA_VERTICES
+    for q in 0..ARENA_VERTICES / 6 {
+        let at = q * 6 * VERTEX_FLOATS
+        let v = [math.Vec3.new(out[at + i * 10], out[at + i * 10 + 1], out[at + i * 10 + 2]) for i in 0..3u64]
+        let n = math.Vec3.new(out[at + 3], out[at + 4], out[at + 5])
+        assert v[1].sub(v[0]).cross(v[2].sub(v[0])).dot(n) > 0.0
+        let inside = math.Vec3.new(0.0, -1.0, 0.0)
+        if q > 0 {
+            let b = BLOCKS[(q - 1) / 6]
+            inside = math.Vec3.new(b.min[0] + b.max[0], b.min[1] + b.max[1], b.min[2] + b.max[2]).scale(0.5)
+        }
+        assert v[0].sub(inside).dot(n) > 0.05
+        // The third vertex is the far corner: its UV is the face's size.
+        assert out[at + 26] == out[at + 28] && out[at + 27] == out[at + 29]
+        assert near(out[at + 28] * out[at + 29], v[1].sub(v[0]).length() * v[2].sub(v[1]).length())
+    }
+}
+
+test "the camera puts a point straight ahead in the middle of the screen" {
+    let eye = math.Vec3.new(3.0, 1.7, 14.0)
+    let m = floats(16)
+    camera(eye, -0.7, -0.3, 1.5, mut m)
+    let at = eye.add(look_dir(-0.7, -0.3).scale(8.0))
+    let x = m[0] * at.x + m[4] * at.y + m[8] * at.z + m[12]
+    let y = m[1] * at.x + m[5] * at.y + m[9] * at.z + m[13]
+    let w = m[3] * at.x + m[7] * at.y + m[11] * at.z + m[15]
+    assert near(x, 0.0) && near(y, 0.0) && near(w, 8.0)
+}
+
+test "blocks hide points behind them" {
+    let a = math.Vec3.new(-12.3, 1.7, 0.0)
+    assert !is_clear(a, math.Vec3.new(-12.3, 1.7, -12.0))
+    assert is_clear(a, math.Vec3.new(-12.3, 1.7, -7.0))
+    assert is_clear(a, math.Vec3.new(-10.0, 1.7, -12.0))
+    assert is_clear(a, a)
+}
+
+test "a record survives a round trip" (seed: u64, mut random: std.Tape) {
+    let record = [random.pick(2000000).to_f32() / 977.0 - 1000.0 for i in 0..PLAYER_FLOATS]
+    record[3] = -0.0
+    record[16] = random.pick(1001).to_f32() / 1000.0
+    let out = floats(PLAYER_FLOATS)
+    Player.read(record, 0).write(mut out, 0)
+    for i in 0..PLAYER_FLOATS { assert out[i].to_bits() == record[i].to_bits() }
+}
+
+test "prediction equals the server's step" (seed: u64, mut random: std.Tape) {
+    let m = started(seed.to_u32())
+    m.join(4)
+    let mine = m.players[4]
+    let shots: u64 = 0
+    let record = floats(PLAYER_FLOATS)
+    for i in 0..300u64 {
+        let keys = random.pick(256).to_u32()
+        let yaw = random.pick(2000).to_f32() / 100.0 - 10.0
+        let pitch = random.pick(400).to_f32() / 100.0 - 2.0
+        m.event_count = 0
+        m.input(4, keys, yaw, pitch, 0.1)
+        // The client restarts from a snapshot now and then.
+        if random.pick(10) == 0 {
+            mine.write(mut record, 0)
+            mine = Player.read(record, 0)
+        }
+        let fired = mine.step(keys, yaw, pitch)
+        if fired { shots += 1 }
+        assert fired == (m.event_count == 1)
+        m.tick()
+        let a = floats(PLAYER_FLOATS)
+        let b = floats(PLAYER_FLOATS)
+        mine.write(mut a, 0)
+        m.players[4].write(mut b, 0)
+        for k in 0..PLAYER_FLOATS { assert a[k].to_bits() == b[k].to_bits() }
+    }
+    assert shots > 5
+}
+
+test "held fire shoots 8 times a second, one event each" {
+    let m = duel()
+    let shots: u64 = 0
+    for i in 0..600u64 {
+        m.event_count = 0
+        m.input(0, KEY_FIRE, 1.0, 1.0, 0.0)
+        assert m.event_count <= 1
+        if i == 0 { assert m.event_count == 1 && m.events[0].kind == EVENT_MISS }
+        shots += m.event_count.to_u64()
+    }
+    assert shots >= 80 && shots <= 81
+}
+
+test "a click fires at once only when the gun is ready" {
+    let p = player_at(0.0, 0.0, 14.0)
+    assert p.step(KEY_FIRE, 0.0, 0.0)
+    for i in 0..6u64 { assert !p.step(KEY_FIRE, 0.0, 0.0) }
+    // Waiting longer saves nothing up.
+    run(mut p, 0, 100)
+    assert p.cooldown == 0.0
+    assert p.step(KEY_FIRE, 0.0, 0.0)
+    for i in 0..6u64 { assert !p.step(KEY_FIRE, 0.0, 0.0) }
+}
+
+test "shots at the ground and the sky" {
+    let m = duel()
+    m.input(0, KEY_FIRE, 1.0, -1.0, 0.0)
+    m.players[0].cooldown = 0.0
+    m.input(0, KEY_FIRE, 1.0, 1.0, 0.0)
+    let ground = m.events[0]
+    assert ground.kind == EVENT_WORLD && near(ground.position.y, 0.0) && ground.normal == math.Vec3.Y
+    let sky = m.events[1]
+    assert sky.kind == EVENT_MISS && sky.normal == math.Vec3.ZERO && sky.shooter == 0.0
+    assert near(sky.position.distance(m.players[0].eye()), RANGE)
+}
+
+test "ten hits kill and score both sides" {
+    let m = duel()
+    for i in 1..=9u64 {
+        let e = fire(mut m, 0, 0.0, 0.0)
+        assert e.kind == EVENT_WOUND && e.shooter == 0.0 && e.victim == 1.0 && e.target == -1.0
+        assert near(e.position.z, 9.0 + PLAYER_RADIUS) && e.normal == math.Vec3.Z
+        assert m.players[1].health == 100.0 - 10.0 * i.to_f32() && m.players[1].flash == 1.0
+    }
+    assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_KILL
+    assert m.players[1].health == 0.0 && m.players[1].respawn_in == 3.0
+    assert m.players[0].kills == 1.0 && m.players[0].deaths == 0.0
+    assert m.players[1].kills == 0.0 && m.players[1].deaths == 1.0
+    // The next shot passes over the body.
+    assert fire(mut m, 0, 0.0, 0.0).victim == -1.0
+}
+
+test "a shot over a crouched head misses, and hits the same player standing" {
+    let m = duel()
+    m.players[1].crouch = 1.0
+    assert fire(mut m, 0, 0.0, 0.0).victim == -1.0
+    m.players[1].crouch = 0.0
+    assert fire(mut m, 0, 0.0, 0.0).victim == 1.0
+    // Two crouched players see each other.
+    m.players[0].crouch = 1.0
+    m.players[1].crouch = 1.0
+    m.players[0].cooldown = 0.0
+    m.event_count = 0
+    m.input(0, KEY_FIRE | KEY_CROUCH, 0.0, 0.0, 0.0)
+    assert m.events[0].victim == 1.0 && near(m.events[0].position.y, 1.1)
+}
+
+test "rewind uses the height at that time" {
+    let m = duel()
+    m.players[1].crouch = 1.0
+    for i in 0..10u64 { m.tick() }
+    m.players[1].crouch = 0.0
+    for i in 0..6u64 { m.tick() }
+    assert fire(mut m, 0, 0.0, 0.2).victim == -1.0
+    assert fire(mut m, 0, 0.0, 0.0).victim == 1.0
+    assert near(m.body_ago(1, 6.0).crouch, 1.0) && near(m.body_ago(1, 5.25).crouch, 0.25)
+}
+
+test "only bursting a target heals, up to full health" {
+    let m = duel()
+    m.players[0].health = 40.0
+    for round in 0..3u64 {
+        put_target(mut m, 3, 0.0, 11.0)
+        let before = m.players[0].health
+        for i in 0..2u64 {
+            assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_HIT
+            assert m.players[0].health == before
+        }
+        assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_BURST
+        assert m.players[0].health == std.f32.min(before + 25.0, 100.0)
+    }
+    assert m.players[0].health == 100.0
+    m.players[0].health = 50.0
+    for i in 0..10u64 { fire(mut m, 0, 0.0, 0.0) }
+    assert m.players[0].kills == 1.0 && m.players[0].health == 50.0
+}
+
+test "nobody hits themselves" {
+    let m = duel()
+    m.leave(1)
+    for i in 0..40u64 {
+        m.players[0].cooldown = 0.0
+        m.input(0, KEY_FIRE | KEY_BACK, i.to_f32(), -1.5, i.to_f32() / 100.0)
+        m.tick()
+    }
+    assert m.players[0].health == PLAYER_HEALTH && m.event_count == 40
+}
+
+test "a player inside another can still shoot them" {
+    let m = duel()
+    place(mut m, 1, 0.1, 14.0)
+    assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_WOUND
+}
+
+test "the nearest of players and targets is hit, and blocks shield both" {
+    let m = duel()
+    put_target(mut m, 3, 0.0, 11.0)
+    for i in 0..2u64 { assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_HIT }
+    let burst = fire(mut m, 0, 0.0, 0.0)
+    assert burst.kind == EVENT_BURST && burst.target == 3.0 && burst.victim == -1.0 && burst.normal.z > 0.99
+    assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_WOUND
+    assert m.players[0].kills == 0.0
+    // Behind the pillar at x -13..-11.6, z -9..-7.6.
+    place(mut m, 0, -12.3, 0.0)
+    place(mut m, 1, -12.3, -12.0)
+    put_target(mut m, 4, -12.3, -10.0)
+    let e = fire(mut m, 0, 0.0, 0.0)
+    assert e.kind == EVENT_WORLD && near(e.position.z, -7.6) && e.victim == -1.0 && e.target == -1.0
+    assert m.players[1].health == 90.0 && m.targets[4].health == 3
+}
+
+test "rewind hits where a player was, and only there" {
+    let m = duel()
+    for i in 0..30u64 { m.tick() }
+    place(mut m, 1, 5.0, 14.0)
+    for i in 0..6u64 { m.tick() }
+    let right: f32 = -1.5707964
+    // Now they stand to the right; 0.2 s ago they were ahead.
+    assert fire(mut m, 0, 0.0, 0.0).victim == -1.0
+    assert fire(mut m, 0, right, 0.0).victim == 1.0
+    assert fire(mut m, 0, 0.0, 0.2).victim == 1.0
+    assert fire(mut m, 0, right, 0.2).victim == -1.0
+    // The oldest moment is kept, and longer rewinds are cut to it.
+    assert fire(mut m, 0, 0.0, 0.4).victim == 1.0
+    assert fire(mut m, 0, 0.0, 9.0).victim == 1.0
+}
+
+test "rewind blends between ticks, for targets too" {
+    let m = duel()
+    put_target(mut m, 0, 0.0, 6.0)
+    m.tick()
+    m.targets[0].home.x = 4.0
+    m.tick()
+    m.tick()
+    assert near(m.body_ago(MAX_PLAYERS, 1.0).at.x, 4.0)
+    assert near(m.body_ago(MAX_PLAYERS, 1.25).at.x, 3.0)
+    assert near(m.body_ago(MAX_PLAYERS, 2.0).at.x, 0.0)
+    assert m.body_ago(MAX_PLAYERS, 3.0).life == 0
+}
+
+fn kill_second(mut m: Match) {
+    for i in 0..10u64 { fire(mut m, 0, 0.0, 0.0) }
+    assert m.players[1].health == 0.0
+}
+
+test "the dead can't move, look, shoot or be hit" {
+    let m = duel()
+    for i in 0..10u64 { m.tick() }
+    kill_second(mut m)
+    let before = m.players[1]
+    m.event_count = 0
+    for i in 0..30u64 { m.input(1, 255, 2.0, 1.0, 0.0) }
+    let after = m.players[1]
+    assert m.event_count == 0 && after.pos == before.pos && after.yaw == before.yaw && after.pitch == before.pitch
+    // Not even where they stood while alive.
+    assert fire(mut m, 0, 0.0, 0.1).victim == -1.0
+    assert m.players[1].deaths == 1.0 && m.players[0].kills == 1.0
+}
+
+test "the dead come back after 3 s at a free spot, away from others" (seed: u64) {
+    let m = duel()
+    m.random = seed.to_u32()
+    kill_second(mut m)
+    m.players[1].crouch = 1.0
+    m.event_count = 0
+    let steps: u64 = 0
+    while m.players[1].health == 0.0 && steps < 1000 {
+        m.tick()
+        steps += 1
+    }
+    assert steps >= 179 && steps <= 181
+    let p = m.players[1]
+    assert m.event_count == 1 && m.events[0].kind == EVENT_SPAWN
+    assert m.events[0].victim == 1.0 && m.events[0].shooter == -1.0 && m.events[0].position == p.pos
+    assert p.health == PLAYER_HEALTH && p.deaths == 1.0 && p.vel == math.Vec3.ZERO && p.respawn_in == 0.0
+    assert !is_stuck(p) && p.pos.length() <= SPAWN_REACH && p.pos.distance(m.players[0].pos) > 20.0
+    // They face the centre.
+    assert look_dir(p.yaw, 0.0).dot(p.pos.neg().normalize_or_zero()) > 0.99
+    assert p.crouch == 0.0
+    // Their old life can't be shot any more.
+    assert fire(mut m, 0, 0.0, 0.2).victim == -1.0
+}
+
+test "a full match spawns everyone in the open" (seed: u64) {
+    let m = started(seed.to_u32())
+    for round in 0..10u64 {
+        for i in 0..MAX_PLAYERS {
+            m.join(i)
+            assert !hits_block(body_at(m.players[i].pos, 0.0)) && !is_stuck(m.players[i])
+        }
+    }
+}
+
+test "array sizes match their constants" {
+    let m = started(1)
+    assert m.players.len() == MAX_PLAYERS && m.targets.len() == TARGET_COUNT
+    assert m.lives.len() == BODY_COUNT && m.history.len() == HISTORY * BODY_COUNT
+    assert m.events.len() == MAX_EVENTS
+}
+
+test "50 players spawn, shoot, die and come back all at once" {
+    let m = started(5)
+    for i in 0..MAX_PLAYERS { m.join(i) }
+    assert m.event_count == 50
+    for n in 0..30u64 {
+        m.event_count = 0
+        for i in 0..MAX_PLAYERS { m.input(i, KEY_FIRE | KEY_FORWARD, i.to_f32(), 0.0, 0.1) }
+        // Everybody's first shot is in step.
+        if n == 0 { assert m.event_count == 50 }
+        m.tick()
+        for p in m.players { assert !is_stuck(p) }
+    }
+    for i in 0..MAX_PLAYERS { m.players[i] = Player { active: 1.0, crouch: 1.0, ..NO_PLAYER } }
+    m.event_count = 0
+    m.tick()
+    assert m.event_count >= 50
+    for p in m.players { assert p.health == PLAYER_HEALTH && p.crouch == 0.0 && !hits_block(body_at(p.pos, 0.0)) }
+}
+
+test "leaving clears the slot, and the next player there has no past" {
+    let m = duel()
+    for i in 0..30u64 { m.tick() }
+    m.players[1].kills = 7.0
+    m.leave(1)
+    let record = floats(MAX_PLAYERS * PLAYER_FLOATS)
+    m.write_players(mut record)
+    for i in 0..PLAYER_FLOATS { assert record[PLAYER_FLOATS + i] == 0.0 }
+    assert fire(mut m, 0, 0.0, 0.1).victim == -1.0
+    m.join(1)
+    place(mut m, 1, 30.0, 14.0)
+    m.tick()
+    assert m.players[1].kills == 0.0 && m.players[1].deaths == 0.0
+    assert fire(mut m, 0, 0.0, 0.1).victim == -1.0
+    assert m.players[1].health == PLAYER_HEALTH
+}
+
+test "too many events are dropped safely" {
+    let m = duel()
+    for i in 0..200u64 { m.join(2) }
+    assert m.event_count == 128
+    let out = floats(MAX_EVENTS * EVENT_FLOATS)
+    assert m.take_events(mut out) == 128 && m.take_events(mut out) == 0
+    assert out[0] == EVENT_SPAWN && out[9] == 2.0 && out[1270] == EVENT_SPAWN
+    m.join(2)
+    let small = floats(9)
+    assert m.take_events(mut small) == 0
+}
+
+test "bad numbers and slots are harmless" {
+    let bad = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.MAX, std.f32.MIN]
+    let m = duel()
+    m.join(MAX_PLAYERS)
+    m.leave(4000000000)
+    m.input(MAX_PLAYERS, 255, 0.0, 0.0, 0.0)
+    m.input(9, 255, 0.0, 0.0, 0.0)
+    assert m.event_count == 0
+    for x in bad {
+        for y in bad {
+            m.players[0].cooldown = 0.0
+            m.input(0, 0xffffffff, x, y, x)
+            m.tick()
+            assert !is_stuck(m.players[0])
+            let record: Vec<f32> = [x for i in 0..PLAYER_FLOATS]
+            let p = Player.read(record, 0)
+            p.health = 100.0
+            p.active = 1.0
+            for i in 0..5u64 { p.step(255, y, x) }
+            let out = floats(PLAYER_FLOATS)
+            p.write(mut out, 0)
+            for v in out { assert std.f32.is_finite(v) }
+            let cam = floats(16)
+            camera(finite_vec(x, y, x), y, x, y, mut cam)
+            for v in cam { assert !std.f32.is_nan(v) }
+        }
+    }
+    assert !std.f32.is_nan(m.players[0].yaw) && m.event_count > 0
+}
+
+/// Checks target `i` over a whole bob: height, reach, distance to players and to every block.
+fn assert_placed(m: Match, i: u64) {
+    let t = m.targets[i]
+    assert t.health == TARGET_HEALTH
+    for k in 0..50u64 {
+        t.age = k.to_f32() / 10.0
+        let c = t.centre()
+        assert c.y >= 1.2 && c.y <= 3.5
+        assert c.x * c.x + c.z * c.z <= 45.1 * 45.1
+        for p in m.players { assert !p.is_alive() || c.distance(p.pos) >= PLAYER_GAP }
+        for b in BLOCKS {
+            let lo = math.Vec3.new(b.min[0], b.min[1], b.min[2])
+            let hi = math.Vec3.new(b.max[0], b.max[1], b.max[2])
+            assert c.distance(c.clamp(lo, hi)) > TARGET_RADIUS
+        }
+    }
+}
+
+test "every seed places all targets well, and the same way each time" (seed: u64) {
+    let m = started(seed.to_u32())
+    let same = started(seed.to_u32())
+    let other = started(seed.to_u32() + 1)
+    for i in 0..TARGET_COUNT {
+        assert_placed(m, i)
+        assert m.targets[i].home == same.targets[i].home
+        assert m.targets[i].home != other.targets[i].home
+    }
+}
+
+test "a burst target comes back 2 s later, clear of a crowd" {
+    let m = started(3)
+    for i in 0..MAX_PLAYERS { m.join(i) }
+    m.event_count = 0
+    m.targets[0].health = 1
+    assert m.damage_target(0) == EVENT_BURST
+    let steps: u64 = 0
+    while m.targets[0].health == 0 && steps < 1000 {
+        m.tick()
+        steps += 1
+    }
+    assert steps >= 119 && steps <= 121
+    assert m.event_count == 1 && m.events[0].kind == EVENT_RESPAWN && m.events[0].target == 0.0
+    assert m.events[0].position == m.targets[0].centre()
+    assert_placed(m, 0)
+}
+
+test "the client's trace agrees with the server's shot" (seed: u64, mut random: std.Tape) {
+    let m = started(seed.to_u32())
+    for i in 0..MAX_PLAYERS { m.join(i) }
+    let players = floats(MAX_PLAYERS * PLAYER_FLOATS)
+    let targets = floats(TARGET_COUNT * TARGET_FLOATS)
+    let compared: u64 = 0
+    for i in 0..40u64 {
+        let slot = random.pick(MAX_PLAYERS)
+        let p = m.players[slot]
+        if p.is_alive() {
+            compared += 1
+            // Aim near somebody.
+            let to = m.players[random.pick(MAX_PLAYERS)].pos.sub(p.pos)
+            let yaw = wrap_yaw(std.f32.atan2(-to.x, -to.z))
+            m.write_players(mut players)
+            m.write_targets(mut targets)
+            let bodies = [NO_BODY; 60]
+            read_bodies(players, targets, mut bodies)
+            let guess = trace(p.eye(), look_dir(yaw, 0.0), slot, bodies)
+            let real = fire(mut m, slot, yaw, 0.0)
+            assert real.position.distance(guess.position) < 0.05
+            assert real.victim == guess.victim && real.target == guess.target
+        }
+    }
+    assert compared > 10
+}

@@ -1,0 +1,308 @@
+/// The server's state and rules: who is connected, who plays, and what everybody is told.
+namespace server
+
+/// Sockets are half of these at most, and 256 open files is a common limit.
+const MAX_CONNS: u64 = 200
+const MAX_SOCKETS: u64 = 2 * blood_fps.MAX_PLAYERS
+const TICKS_PER_SECOND: u64 = 60
+const TICKS_PER_SNAPSHOT: u64 = 2
+const IDLE_TICKS: u64 = 60 * TICKS_PER_SECOND
+const MAX_NAME: u64 = 16
+const MAX_CHAT: u64 = 120
+const CHAT_BURST: f64 = 4.0
+
+/// A slot of the match.
+pub struct Player {
+    /// `None` while nobody plays here.
+    pub conn: Option<u64>
+    pub name: str
+    /// Made up by the page; "" if it sent none.
+    id: str
+    pub input: Input
+    /// Chat messages they may send right now, as of the tick `chat_tick`.
+    chats: f64
+    chat_tick: u64
+}
+
+fn Player.nobody() -> Player {
+    Player { conn: .None, name: "", id: "", input: Input.new(), chats: CHAT_BURST, chat_tick: 0 }
+}
+
+pub struct Server {
+    /// The folder with the page.
+    web: str
+    /// Nanoseconds on the monotonic clock; the socket loop keeps it up to date.
+    pub now: u64
+    dates: http.DateCache
+    pub conns: Vec<Conn>
+    pub game: blood_fps.Match
+    /// By slot.
+    pub players: Vec<Player>
+}
+
+pub fn Server.new(web: str, seed: u32, now: u64) -> Server {
+    Server {
+        web: web.clone()
+        now
+        dates: http.DateCache.new()
+        conns: [Conn.new() for i in 0..MAX_CONNS]
+        game: blood_fps.Match.new(seed)
+        players: [Player.nobody() for i in 0..blood_fps.MAX_PLAYERS]
+    }
+}
+
+// Players
+
+@derive(std.Json)
+struct JoinMessage {
+    name: str
+    id: Option<str>
+}
+
+@derive(std.Json)
+struct ChatMessage {
+    chat: str
+}
+
+fn Server.player_count(s: Server) -> u64 {
+    let count: u64 = 0
+    for p in s.players {
+        if p.conn is .Some(_) { count += 1 }
+    }
+    count
+}
+
+fn Server.is_taken(s: Server, name: str) -> bool {
+    for p in s.players {
+        if p.conn is .Some(_) && p.name.lower() == name.lower() { return true }
+    }
+    false
+}
+
+fn Server.unique_name(s: Server, name: str) -> str {
+    let unique = name.clone()
+    let n: u64 = 2
+    while s.is_taken(unique) {
+        let suffix = " $n"
+        unique = "${cut(name, MAX_NAME - suffix.len())}$suffix"
+        n += 1
+    }
+    unique
+}
+
+/// Tells everybody who plays, and `joined` their own slot.
+fn Server.send_roster(mut s: Server, joined: Option<u64>) {
+    let roster = std.bytes.Bytes.new()
+    for slot in 0..s.players.len() {
+        if s.players[slot].conn is .Some(_) {
+            roster.push_str(if roster.is_empty() { "[" } else { "," })
+            roster.push_str("[$slot,")
+            std.json.push_str(mut roster, s.players[slot].name)
+            roster.push_str("]")
+        }
+    }
+    let list = roster.into_str_lossy()
+    for i in 0..s.conns.len() {
+        if s.conns[i].slot is .Some(slot) {
+            let own = if joined == .Some(slot) { "\"slot\":$slot," } else { "" }
+            s.conns[i].send_text("{$own\"roster\":$list]}")
+        }
+    }
+}
+
+fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio } {
+    let .Ok(wanted) = try std.json.decode<JoinMessage>(std.bytes.to_str(bytes) ?? "") else {
+        s.refuse(i, "bad message")
+        return
+    }
+    let name = clean(wanted.name, MAX_NAME)
+    if name.is_empty() {
+        s.refuse(i, "bad name")
+        return
+    }
+    let id = wanted.id ?? ""
+    // The same page again: its old connection is dead, even if nobody noticed yet.
+    for slot in 0..s.players.len() {
+        if !id.is_empty() && s.players[slot].id == id { s.kick(slot, "joined again") }
+    }
+    let .Some(slot) = s.players.find_index({ p => p.conn is .None }) else {
+        s.refuse(i, "server full")
+        return
+    }
+    let unique = s.unique_name(name)
+    s.players[slot] = Player { conn: .Some(i), name: unique.clone(), id, chat_tick: s.game.ticks, ..Player.nobody() }
+    s.conns[i].slot = .Some(slot)
+    s.conns[i].deadline = NEVER
+    s.game.join(slot)
+    log("$unique joined, ${s.player_count()} playing")
+    s.send_roster(.Some(slot))
+}
+
+fn Server.leave(mut s: Server, slot: u64) needs { std.sys.Stdio } {
+    let .Some(i) = s.players[slot].conn else { return }
+    let p = std.mem.replace(mut s.players[slot], Player.nobody())
+    s.conns[i].slot = .None
+    s.game.leave(slot)
+    log("${p.name} left, ${s.player_count()} playing")
+    s.send_roster(.None)
+}
+
+fn Server.refuse(mut s: Server, i: u64, reason: str) { s.conns[i].close(s.now, CLOSE_GAME, reason) }
+
+fn Server.kick(mut s: Server, slot: u64, reason: str) needs { std.sys.Stdio } {
+    let .Some(i) = s.players[slot].conn else { return }
+    s.leave(slot)
+    s.refuse(i, reason)
+}
+
+pub fn Server.kick_all(mut s: Server, reason: str) needs { std.sys.Stdio } {
+    for slot in 0..s.players.len() { s.kick(slot, reason) }
+}
+
+/// Counts one chat message; false if there were too many.
+fn Player.may_chat(mut p: Player, tick: u64) -> bool {
+    p.chats = std.f64.min(CHAT_BURST, p.chats + (tick - p.chat_tick).to_f64() / TICKS_PER_SECOND.to_f64())
+    p.chat_tick = tick
+    if p.chats < 1.0 { return false }
+    p.chats -= 1.0
+    true
+}
+
+/// Passes a chat message on; false if it is malformed.
+fn Server.chat(mut s: Server, slot: u64, bytes: [u8]) -> bool {
+    if !s.players[slot].may_chat(s.game.ticks) { return true }
+    let .Ok(said) = try std.json.decode<ChatMessage>(std.bytes.to_str(bytes) ?? "") else { return false }
+    let text = clean(said.chat, MAX_CHAT)
+    if text.is_empty() { return true }
+    let echo = std.bytes.Bytes.new()
+    echo.push_str("{\"chat\":")
+    std.json.push_str(mut echo, text)
+    echo.push_str(",\"slot\":$slot}")
+    for i in 0..s.conns.len() {
+        if s.conns[i].slot is .Some(_) && !s.conns[i].is_slow() { s.conns[i].send(http.WS_OPCODE_TEXT, echo) }
+    }
+    true
+}
+
+fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+// The match
+
+pub fn Server.tick(mut s: Server) needs { std.sys.Stdio } {
+    let ticks = s.game.ticks
+    for slot in 0..s.players.len() {
+        if s.players[slot].conn is .None { continue }
+        for step in s.players[slot].input.tick(ticks % TICKS_PER_SECOND == 0) {
+            let ago = (ticks.to_f64() - step.shown) / TICKS_PER_SECOND.to_f64()
+            s.game.input(slot, step.keys, step.yaw, step.pitch, ago.to_f32())
+        }
+        if s.players[slot].input.silent > IDLE_TICKS { s.kick(slot, "you were away too long") }
+    }
+    s.game.tick()
+    if s.game.ticks % TICKS_PER_SNAPSHOT == 0 { s.broadcast() }
+}
+
+fn Server.broadcast(mut s: Server) {
+    let world = std.bytes.Bytes.new()
+    put_world(mut world, s.game)
+    s.game.event_count = 0
+    let snapshot = std.bytes.Bytes.new()
+    for slot in 0..s.players.len() {
+        if s.players[slot].conn is .Some(i) && !s.conns[i].is_slow() {
+            snapshot.clear()
+            put_own(mut snapshot, s.game.ticks, s.players[slot].input.handled, s.game.players[slot])
+            snapshot.push_bytes(world)
+            s.conns[i].send(http.WS_OPCODE_BINARY, snapshot)
+        }
+    }
+}
+
+// Connections
+
+/// Room for a new connection. When there is none, the HTTP connection that has waited longest makes place:
+/// the caller has to hang up if it is still in use.
+pub fn Server.find_room(s: Server) -> u64 {
+    let best: u64 = 0
+    let soonest = NEVER
+    for i in 0..s.conns.len() {
+        let c = s.conns[i]
+        if c.stage == .Unused { return i }
+        if c.stage != .Socket && c.deadline < soonest {
+            best = i
+            soonest = c.deadline
+        }
+    }
+    best
+}
+
+pub fn Server.open(mut s: Server, i: u64) { s.conns[i] = Conn.open(s.now) }
+
+/// The connection is gone.
+pub fn Server.closed(mut s: Server, i: u64) needs { std.sys.Stdio } {
+    if s.conns[i].slot is .Some(slot) { s.leave(slot) }
+    s.conns[i] = Conn.new()
+}
+
+/// Whether connection `i` has to be hung up now. One that took too long to join is told so first.
+pub fn Server.is_over(mut s: Server, i: u64) -> bool {
+    if s.conns[i].outbox.len() > MAX_OUTBOX { return true }
+    if s.now < s.conns[i].deadline { return false }
+    if s.conns[i].stage != .Socket { return true }
+    s.refuse(i, "bad message")
+    false
+}
+
+/// Handles what is in the inbox: of HTTP one request at a time, once the last answer is out.
+pub fn Server.received(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if s.conns[i].stage == .Http && s.conns[i].outbox.is_empty() {
+        let date = s.dates.header(std.sys.Clock.wall())
+        if s.conns[i].next_request(s.now, date) is .Some(request) { s.answer(i, request, date) }
+    }
+    while s.conns[i].next_message(s.now) is .Some(message) { s.handle(i, message) }
+    if s.conns[i].stage == .Closing { s.conns[i].inbox.clear() }
+}
+
+fn Server.handle(mut s: Server, i: u64, message: Message) needs { std.sys.Stdio } {
+    let ok = if s.conns[i].slot is .Some(slot) {
+        if message.is_text { s.chat(slot, message.bytes) } else { s.players[slot].input.receive(message.bytes) }
+    } else {
+        if message.is_text { s.join(i, message.bytes) }
+        message.is_text
+    }
+    if !ok { s.refuse(i, "bad message") }
+}
+
+fn Server.answer(mut s: Server, i: u64, request: Request, date: [u8]) needs { std.sys.Fs } {
+    let response = if request.path == "/ws" {
+        if !is_own_page(request.origin, request.host) {
+            Response.text(403, "forbidden")
+        } else if s.socket_count() >= MAX_SOCKETS {
+            Response.text(503, "too many connections")
+        } else {
+            if s.conns[i].upgrade(s.now, date, request.key) { return }
+            Response.text(426, "this is a WebSocket")
+        }
+    } else if request.method != .Get && request.method != .Head {
+        Response.text(405, "method not allowed")
+    } else {
+        s.load(request.path)
+    }
+    s.conns[i].respond(s.now, date, response, request.method == .Head, request.keep_alive)
+}
+
+fn Server.socket_count(s: Server) -> u64 {
+    let count: u64 = 0
+    for c in s.conns {
+        if c.stage == .Socket { count += 1 }
+    }
+    count
+}
+
+fn Server.load(s: Server, path: str) -> Response needs { std.sys.Fs } {
+    let .Some(file) = find_file(s.web, path) else { return Response.text(404, "not found") }
+    let body = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(file, mut body)? } catch {
+        std.sys.IoError { .. } => return Response.text(404, "not found"),
+    }
+    Response { status: 200, kind: media_type(file), body }
+}

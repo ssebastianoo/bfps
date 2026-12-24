@@ -1,4 +1,4 @@
-/// The server's side: one endless free-for-all. The host owns the `Match` memory.
+/// The server's side: one endless free-for-all.
 namespace blood_fps
 
 pub const DAMAGE: f32 = 10.0
@@ -18,8 +18,7 @@ pub const HISTORY: u64 = 25
 pub const MAX_EVENTS: u64 = 128
 
 /// Array sizes must be literals; a test ties them to the constants.
-/// About 40 KB: always change it in place, a copy could overflow the WebAssembly stack.
-@repr(C)
+/// About 40 KB: change it in place instead of copying it.
 pub struct Match {
     pub players: [Player; 50]
     pub targets: [Target; 10]
@@ -29,22 +28,26 @@ pub struct Match {
     /// A ring of past ticks, `BODY_COUNT` bodies each.
     pub history: [Body; 1500]
     pub ticks: u64
+    /// What happened since the host last set `event_count` to 0.
     pub events: [Event; 128]
     pub event_count: u32
     pub random: u32
 }
 
-/// The memory may hold anything before this.
-pub fn Match.start(mut m: Match, seed: u32) {
-    for i in 0..MAX_PLAYERS { m.players[i] = NO_PLAYER }
-    for i in 0..TARGET_COUNT { m.targets[i] = NO_TARGET }
-    for i in 0..BODY_COUNT { m.lives[i] = 0 }
-    for i in 0..HISTORY * BODY_COUNT { m.history[i] = NO_BODY }
-    m.last_life = 0
-    m.ticks = 0
-    m.event_count = 0
-    m.random = seed
+pub fn Match.new(seed: u32) -> Match {
+    let m = Match {
+        players: [NO_PLAYER; 50]
+        targets: [NO_TARGET; 10]
+        lives: [0; 60]
+        last_life: 0
+        history: [NO_BODY; 1500]
+        ticks: 0
+        events: [NO_EVENT; 128]
+        event_count: 0
+        random: seed
+    }
     for i in 0..TARGET_COUNT { m.respawn_target(i) }
+    m
 }
 
 pub fn Match.new_life(mut m: Match) -> u32 {
@@ -209,32 +212,4 @@ pub fn Match.tick(mut m: Match) {
     let at = m.ticks % HISTORY * BODY_COUNT
     for i in 0..BODY_COUNT { m.history[at + i] = m.body_now(i) }
     m.ticks += 1
-}
-
-pub fn Match.write_players(m: Match, mut out: [f32]) {
-    if out.len() < MAX_PLAYERS * PLAYER_FLOATS { return }
-    for i in 0..MAX_PLAYERS { m.players[i].write(mut out, i * PLAYER_FLOATS) }
-}
-
-/// Writes each target's centre, radius, health, alive, hit flash and age.
-pub fn Match.write_targets(m: Match, mut out: [f32]) {
-    if out.len() < TARGET_COUNT * TARGET_FLOATS { return }
-    for i in 0..TARGET_COUNT {
-        let t = m.targets[i]
-        let at = i * TARGET_FLOATS
-        put_vec(mut out, at, t.centre())
-        out[at + 3] = TARGET_RADIUS
-        out[at + 4] = t.health.to_f32()
-        out[at + 5] = if t.health > 0 { 1.0 } else { 0.0 }
-        out[at + 6] = t.flash
-        out[at + 7] = t.age
-    }
-}
-
-/// Writes the queued events (as many as fit), empties the queue and returns how many it wrote.
-pub fn Match.take_events(mut m: Match, mut out: [f32]) -> u32 {
-    let count = std.num.min(m.event_count.to_u64(), out.len() / EVENT_FLOATS)
-    for i in 0..count { m.events[i].write(mut out, i * EVENT_FLOATS) }
-    m.event_count = 0
-    count.to_u32()
 }

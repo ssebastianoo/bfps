@@ -1,0 +1,361 @@
+namespace server
+
+// Names and chat
+
+test "clean keeps text and emoji, and drops what is invisible" {
+    let same = ["seba", "<b>x</b>", "Ünïcödé", "日本語", "क्षत्रिय", "مرحبا", "x👨‍👩‍👧‍👦y", "❤️", "👍🏽", "🇮🇹", "1️⃣", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "🏳️‍🌈"]
+    for s in same { assert clean(s, 120) == s }
+    assert clean("a\u{0}b\u{202e}c\u{200b}d\u{2066}e\u{3164}f\u{2800}g\t\n h\u{1b}[31m", 120) == "abcdefg h[31m"
+    assert clean("bob\u{fe0f}\u{200d}", 16) == "bob"
+    assert clean("a\u{200d}❤", 16) == "a❤"
+    assert clean("🏴\u{e0068}\u{e0069}\u{e007f}", 16) == "🏴"
+    assert clean("\u{d7ff}\u{fffd}x", 16) == "\u{d7ff}x"
+    for s in ["", " \t ", "\u{200b}\u{202e}\u{3164} \u{ad}"] { assert clean(s, 16) == "" }
+}
+
+test "clean cuts by visible characters, and an endless one counts as many" {
+    let smile = ""
+    let accents = "a"
+    let chain = "👍"
+    for i in 0..200u64 {
+        smile.push("😀")
+        accents.push("\u{301}")
+        chain.push("\u{200d}👍")
+    }
+    assert clean(smile, 16).len() == 16 * 4
+    assert clean(accents, 16) == "a\u{301}\u{301}\u{301}\u{301}"
+    assert clean(chain, 16) == ""
+    assert clean("abcdefg hij", 8) == "abcdefg"
+    assert clean("👩🏽‍❤️‍💋‍👨🏽👩🏽‍❤️‍💋‍👨🏽", 1) == "👩🏽‍❤️‍💋‍👨🏽"
+}
+
+test "clean never fails and never grows" (seed: u64, mut random: std.Tape) {
+    let odd: [u32; 10] = [0x20, 0x41, 0x301, 0x200d, 0xfe0f, 0x2764, 0x1f44d, 0x1f3fd, 0x1f1ee, 0x200b]
+    let text = ""
+    for i in 0..60u64 { text.push_scalar(odd[random.pick(10)]) }
+    let once = clean(text, 16)
+    assert once.len() <= text.len() && std.text.grapheme_count(once) <= 16
+}
+
+// Files and pages
+
+test "pages find their files and nothing else" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/game/web/fonts")?
+        std.sys.Fs.make_dir_all("/game/web-secret")?
+        for path in ["/game/web/index.html", "/game/web/fonts/a b.ttf", "/game/secret", "/game/web-secret/x"] {
+            std.sys.Fs.write(path, b"hi")?
+        }
+        std.sys.Fs.symlink("/game/secret", "/game/web/out")?
+        std.sys.Fs.symlink("/game/web/index.html", "/game/web/in.html")?
+        let root = "/game/web"
+        assert find_file(root, "/") == .Some("/game/web/index.html")
+        assert find_file(root, "/index.html") == .Some("/game/web/index.html")
+        assert find_file(root, "/in.html") == .Some("/game/web/index.html")
+        assert find_file(root, "/fonts/a%20b.ttf") == .Some("/game/web/fonts/a b.ttf")
+        let bad = [
+            "", "index.html", "/fonts", "/nope", "/out", "/../secret", "/%2e%2e/secret", "/..%2fsecret",
+            "/fonts/../../secret", "/../web-secret/x", "/index.html%00", "/%", "/%ff", "//game/secret",
+        ]
+        for path in bad { assert find_file(root, path) is .None }
+    }
+    assert media_type("/x/game.wasm") == "application/wasm" && media_type("/x/none") == "application/octet-stream"
+}
+
+test "only pages from this server may connect" {
+    assert is_own_page("http://localhost:8080", "localhost:8080")
+    assert is_own_page("https://game.example.ts.net", "game.example.ts.net")
+    assert is_own_page("https://Game.example", "game.example")
+    let bad = ["", "null", "localhost:8080", "http://localhost", "http://localhost:80801", "http://evil.example", "file:///x"]
+    for origin in bad { assert !is_own_page(origin, "localhost:8080") }
+    assert !is_own_page("", "") && !is_own_page("null", "null")
+}
+
+// Input
+
+/// A message with `n` steps holding `keys`.
+fn steps(n: u64, keys: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(12.5f64.to_bits())
+    for i in 0..n {
+        out.push_byte(keys)
+        out.push_u32_le(1.5f32.to_bits())
+        out.push_u32_le(0.25f32.to_bits())
+    }
+    out
+}
+
+test "input messages have to be whole" {
+    let p = Input.new()
+    for n in [0u64, 7, 8, 16, 18, 8 + 9 * 9, 5000] { assert !p.receive(std.bytes.Bytes.zeroed(n)) }
+    assert p.queue.len() == 0
+    assert p.receive(steps(8, 3)) && p.queue.len() == 8
+    let run = p.tick(false)
+    assert run.len() == 2 && run[0].keys == 3 && run[0].yaw == 1.5 && run[0].pitch == 0.25 && run[0].shown == 12.5
+}
+
+test "steps run in real time however fast they come" {
+    let p = Input.new()
+    let ran: u64 = 0
+    for tick in 0..600u64 {
+        for i in 0..4u64 { assert p.receive(steps(1, 1)) }
+        ran += p.tick(tick % 60 == 0).len()
+    }
+    assert ran <= 600 + BURST.to_u64()
+    // Everything else was skipped, not saved up.
+    assert p.queue.len() <= BURST.to_u64() && p.handled + p.queue.len() == 2400
+}
+
+test "a late burst is made up for, and a lost player stands still" {
+    let p = Input.new()
+    for tick in 1..11u64 { assert p.tick(false).len() == 0 }
+    assert p.receive(steps(8, 1))
+    let ran: u64 = 0
+    for tick in 1..11u64 { ran += p.tick(false).len() }
+    assert ran == 8 && p.handled == 8
+    for tick in 1..15u64 { p.tick(false) }
+    let run = p.tick(false)
+    assert run.len() == 1 && run[0].keys == 0 && std.f32.is_nan(run[0].yaw)
+    assert p.handled == 8
+}
+
+test "a queue that is never needed gets shorter" {
+    let p = Input.new()
+    p.receive(steps(5, 1))
+    for tick in 1..200u64 {
+        p.receive(steps(1, 1))
+        p.tick(tick % 60 == 0)
+    }
+    assert p.queue.len() < 5
+}
+
+// Snapshots
+
+test "a snapshot has the bytes web/net.js reads" {
+    let m = blood_fps.Match.new(1)
+    m.players[3] = blood_fps.Player {
+        pos: math.Vec3.new(1.0, 0.5, -2.0), vel: math.Vec3.new(-1.0, 0.0, 7.5), yaw: 3.1415927, pitch: -1.5
+        grounded: 1.0, health: 90.0, kills: 300.0, deaths: 2.0, flash: 1.0, active: 1.0, crouch: 0.5
+        ..blood_fps.NO_PLAYER
+    }
+    m.event_count = 1
+    m.events[0] = blood_fps.Event {
+        kind: blood_fps.EVENT_KILL, position: math.Vec3.new(1.0, 2.0, 3.0), normal: math.Vec3.new(0.0, -1.0, 0.0)
+        target: -1.0, shooter: 49.0, victim: 3.0
+    }
+    let out = std.bytes.Bytes.new()
+    put_world(mut out, m)
+    assert out.len() == 1 + 22 + 10 * 11 + 1 + 19
+    let player: [u8; 23] = [1, 3, 0x2c, 1, 150, 0, 0xa8, 0xfd, 248, 0, 60, 0, 128, 0xd0, 0x8a, 1, 90, 44, 1, 2, 0, 255, 128]
+    assert out.view_of()[0..23] == player
+    let r = std.bytes.Reader.new(out.view_of()[23..])
+    let at = m.targets[0].centre()
+    assert ((r.i16_le() ?? 0).to_f32() / 300.0 - at.x).abs() < 0.002
+    let event: [u8; 20] = [1, 7, 0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40, 0, 129, 0, 255, 49, 3]
+    assert out.view_of()[133..] == event
+
+    let own = std.bytes.Bytes.new()
+    put_own(mut own, 0x100000002, 7, m.players[3])
+    assert own.len() == 76 && own.byte(0) == 2 && own.byte(4) == 1 - 1 + 7
+    assert std.bytes.load_u32_le(own, 8) == 1.0f32.to_bits() && std.bytes.load_u32_le(own, 72) == 0.5f32.to_bits()
+}
+
+// Connections
+
+const MASK: [u8; 4] = [1, 2, 3, 4]
+const HANDSHAKE: str = "GET /ws HTTP/1.1\r\nHost: a:1\r\nOrigin: http://a:1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+
+fn connect(mut s: Server) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let i = s.find_room()
+    s.open(i)
+    s.conns[i].inbox.push_str(HANDSHAKE)
+    s.received(i)
+    assert s.conns[i].stage == .Socket
+    assert (s.conns[i].outbox.to_str() ?? "").contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    s.conns[i].outbox.clear()
+    i
+}
+
+/// Sends one frame from the client.
+fn frame(mut s: Server, i: u64, fin: bool, opcode: u8, payload: [u8]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    http.ws_encode_frame_into(mut s.conns[i].inbox, fin, opcode, payload, .Some(MASK))
+    s.received(i)
+}
+
+fn say(mut s: Server, i: u64, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    frame(mut s, i, true, http.WS_OPCODE_TEXT, text)
+}
+
+/// Takes everything sent to the client: text as it is, a close as its reason, anything else as its opcode.
+fn heard(mut s: Server, i: u64) -> str {
+    let out = ""
+    while http.ws_decode_frame(s.conns[i].outbox, 65535) is .Frame { frame, consumed } {
+        s.conns[i].outbox.consume(consumed)
+        assert !frame.masked
+        out.push(match frame.opcode {
+            1 => std.bytes.to_str(frame.payload) ?? "?",
+            8 => "closed: ${std.bytes.to_str(frame.payload.view_of()[2..]) ?? "?"}",
+            op => "<$op>",
+        })
+    }
+    out
+}
+
+test "players join, get names, talk, come back and leave" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        let a = connect(mut s)
+        say(mut s, a, "{\"name\":\" Se\u{200b}ba \",\"id\":\"one\",\"more\":[1]}")
+        assert heard(mut s, a) == "{\"slot\":0,\"roster\":[[0,\"Seba\"]]}"
+        let b = connect(mut s)
+        say(mut s, b, "{\"name\":\"seba\"}")
+        assert heard(mut s, b) == "{\"slot\":1,\"roster\":[[0,\"Seba\"],[1,\"seba 2\"]]}"
+        assert heard(mut s, a) == "{\"roster\":[[0,\"Seba\"],[1,\"seba 2\"]]}"
+
+        say(mut s, a, "{\"chat\":\"say \\\"hi\\\"\\u0007\"}")
+        assert heard(mut s, a) == heard(mut s, b)
+        say(mut s, a, "{\"chat\":\"say \\\"hi\\\"\"}")
+        assert heard(mut s, b) == "{\"chat\":\"say \\\"hi\\\"\",\"slot\":0}"
+        for i in 0..9u64 { say(mut s, b, "{\"chat\":\"$i\"}") }
+        heard(mut s, a)
+        assert s.players[1].chats < 1.0
+
+        // The same page again takes its old place.
+        let c = connect(mut s)
+        say(mut s, c, "{\"name\":\"Seba\",\"id\":\"one\"}")
+        assert heard(mut s, a).ends_with("closed: joined again") && s.conns[a].stage == .Closing
+        assert s.players[0].conn == .Some(c) && s.players[0].name == "Seba"
+        s.closed(a)
+        assert s.players[0].conn == .Some(c)
+        s.closed(c)
+        assert s.players[0].conn is .None && s.game.players[0].active == 0.0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Seba joined, 1 playing\nseba 2 joined, 2 playing\nSeba left, 1 playing\nSeba joined, 2 playing\nSeba left, 1 playing\n"
+    }
+}
+
+test "bad messages end the connection with a reason" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        for text in ["", "{", "null", "5", "[]", "{\"name\":5}", "{}", "{\"name\":\"x\"} y"] {
+            let i = connect(mut s)
+            say(mut s, i, text)
+            assert heard(mut s, i) == "closed: bad message"
+            s.closed(i)
+        }
+        let i = connect(mut s)
+        say(mut s, i, "{\"name\":\"\u{200b}\"}")
+        assert heard(mut s, i) == "closed: bad name"
+        // Nothing after that counts.
+        say(mut s, i, "{\"name\":\"x\"}")
+        assert s.conns[i].slot is .None && s.conns[i].inbox.is_empty() && heard(mut s, i) == ""
+        for i in 0..blood_fps.MAX_PLAYERS {
+            let c = connect(mut s)
+            say(mut s, c, "{\"name\":\"x\"}")
+        }
+        assert s.players[49].name == "x 50"
+        let last = connect(mut s)
+        say(mut s, last, "{\"name\":\"x\"}")
+        assert heard(mut s, last) == "closed: server full"
+    }
+}
+
+test "frames: fragments, pings, and broken ones" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        let i = connect(mut s)
+        frame(mut s, i, false, 1, std.bytes.of_str("{\"name\":\"\u{e9}").view_of()[0..10])
+        frame(mut s, i, true, 9, "hello")
+        assert heard(mut s, i) == "<10>"
+        frame(mut s, i, true, 0, std.bytes.of_str("\u{e9}\"}").view_of()[1..])
+        assert s.players[0].name == "\u{e9}"
+        heard(mut s, i)
+        // Too much in pieces, a continuation of nothing, a message inside another, not masked.
+        let big = std.bytes.Bytes.zeroed(5000)
+        frame(mut s, i, false, 2, big)
+        frame(mut s, i, true, 0, big)
+        assert heard(mut s, i).ends_with("closed: message too big")
+        let j = connect(mut s)
+        frame(mut s, j, true, 0, "x")
+        assert heard(mut s, j) == "closed: bad frame"
+        let k = connect(mut s)
+        frame(mut s, k, false, 1, "x")
+        frame(mut s, k, true, 1, "x")
+        assert heard(mut s, k) == "closed: bad frame"
+        let l = connect(mut s)
+        http.ws_encode_frame_into(mut s.conns[l].inbox, true, 1, "{\"name\":\"x\"}", .None)
+        s.received(l)
+        assert heard(mut s, l) == "closed: bad frame"
+        let m = connect(mut s)
+        frame(mut s, m, false, 1, std.bytes.of_str("\"\u{e9}").view_of()[0..2])
+        frame(mut s, m, true, 0, "\"")
+        assert heard(mut s, m) == "closed: not text"
+        let n = connect(mut s)
+        for x in 0..1300u64 { frame(mut s, n, true, 10, "") }
+        assert heard(mut s, n) == "closed: too many messages"
+    }
+}
+
+test "connections that say nothing or too much are given up" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        let i = connect(mut s)
+        s.now = 4 * SECOND
+        assert !s.is_over(i) && s.conns[i].stage == .Socket
+        s.now = 5 * SECOND
+        assert !s.is_over(i) && heard(mut s, i) == "closed: bad message"
+        s.now = 7 * SECOND
+        assert s.is_over(i)
+        s.closed(i)
+
+        let j = connect(mut s)
+        say(mut s, j, "{\"name\":\"x\"}")
+        s.now = 1000 * SECOND
+        assert !s.is_over(j)
+        // It never reads: snapshots stop, but the match goes on.
+        for t in 0..3000u64 { s.tick() }
+        assert s.conns[j].outbox.len() < 40000 && s.game.ticks == 3000
+        for t in 0..700u64 { s.tick() }
+        assert s.players[0].conn is .None
+
+        // All places taken by half requests: the oldest makes room.
+        for n in 0..MAX_CONNS {
+            s.now += 1
+            if s.conns[n].stage == .Unused { s.open(n) }
+        }
+        assert s.conns[s.find_room()].stage != .Socket
+    }
+}
+
+test "HTTP answers" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/web")?
+        std.sys.Fs.write("/web/index.html", b"<p>")?
+        let s = Server.new("/web", 1, 0)
+        let cases = [
+            ("GET / HTTP/1.1\r\nHost: a\r\n\r\n", "200 OK", "<p>", true),
+            ("HEAD / HTTP/1.1\r\nHost: a\r\n\r\n", "200 OK", "\r\n\r\n", true),
+            ("GET /x HTTP/1.1\r\nHost: a\r\n\r\n", "404 Not Found", "not found", true),
+            ("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", "200 OK", "<p>", false),
+            ("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nhi", "405 Method Not Allowed", "method not allowed", false),
+            ("nonsense\r\n\r\n", "400 Bad Request", "bad request", false),
+            ("GET /ws HTTP/1.1\r\nHost: a\r\n\r\n", "403 Forbidden", "forbidden", true),
+            ("GET /ws HTTP/1.1\r\nHost: a\r\nOrigin: http://a\r\n\r\n", "426", "this is a WebSocket", true),
+        ]
+        for c in cases {
+            let i = s.find_room()
+            s.open(i)
+            let (request, status, end, stays) = c
+            // Half of it first.
+            s.conns[i].inbox.push_str(request[0..7])
+            s.received(i)
+            assert s.conns[i].outbox.is_empty()
+            s.conns[i].inbox.push_str(request[7..])
+            s.received(i)
+            let answer = s.conns[i].outbox.to_str()?
+            assert answer.starts_with("HTTP/1.1 $status") && answer.ends_with(end)
+            assert answer.contains("Cache-Control: no-cache\r\n") && answer.contains("X-Content-Type-Options: nosniff\r\n")
+            assert (s.conns[i].stage == .Http) == stays
+            s.closed(i)
+        }
+    }
+}

@@ -140,7 +140,6 @@ h1 svg { flex: none; height: 0.86em; fill: currentColor; }
   inset: 0;
   border-radius: 2px;
   background: #fff;
-  filter: url(#stamp-ink);
 }
 
 #join { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 3ch; margin: clamp(20px, 4vh, 36px) 0; font-size: 18px; }

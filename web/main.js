@@ -147,7 +147,8 @@ async function start() {
   session.onRoster = hud.setRoster
   session.onChat = (message) => {
     hud.addMessage(message)
-    if (!message.self) audio.message()
+    if (message.self) audio.messageSent()
+    else audio.messageReceived()
   }
   session.onLeave = (message) => {
     joined = false
@@ -192,6 +193,7 @@ async function start() {
   document.addEventListener('contextmenu', (event) => {
     if (isPlaying()) event.preventDefault()
   })
+  messageInput.addEventListener('input', (event) => audio.type(event.inputType.startsWith('delete')))
   function onChatKey(event) {
     // Holding the key that opened the chat must not type it.
     const opening = event.repeat && !messageInput.value && CHAT_KEYS.includes(event.code)

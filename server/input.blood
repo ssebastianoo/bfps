@@ -1,0 +1,89 @@
+/// One player's steps: a queue that absorbs network jitter, and credit that keeps everyone at real time.
+namespace server
+
+const INPUT_HEADER: u64 = 8
+const STEP_BYTES: u64 = 9
+const MAX_MESSAGE_STEPS: u64 = 8
+/// Steps a player can be behind and still catch up; anything older is skipped.
+pub const BURST: i64 = 15
+/// With more steps than this waiting, two run per tick.
+const QUEUE_HIGH: i64 = 6
+
+@derive(Copy)
+pub struct Step {
+    pub keys: u32
+    pub yaw: f32
+    pub pitch: f32
+    /// The tick the others were shown at.
+    pub shown: f64
+}
+
+/// No keys, and the look stays.
+pub const NEUTRAL: Step = Step { keys: 0, yaw: std.f32.NAN, pitch: std.f32.NAN, shown: 0.0 }
+
+pub struct Input {
+    pub queue: std.VecDeque<Step>
+    /// Steps that ran or were skipped.
+    pub handled: u64
+    pub credit: i64
+    /// The most steps that were left over in every tick of this second.
+    spare: i64
+    /// Ticks since there last was a step, and since the last message.
+    idle: i64
+    pub silent: u64
+}
+
+pub fn Input.new() -> Input {
+    Input { queue: std.VecDeque.new(), handled: 0, credit: BURST, spare: BURST, idle: 0, silent: 0 }
+}
+
+/// Queues the steps of one message; false if it is malformed.
+pub fn Input.receive(mut p: Input, bytes: [u8]) -> bool {
+    if bytes.len() < INPUT_HEADER + STEP_BYTES || (bytes.len() - INPUT_HEADER) % STEP_BYTES != 0 { return false }
+    let steps = (bytes.len() - INPUT_HEADER) / STEP_BYTES
+    if steps > MAX_MESSAGE_STEPS { return false }
+    let shown = std.f64.from_bits(std.bytes.load_u64_le(bytes, 0))
+    for i in 0..steps {
+        let at = INPUT_HEADER + i * STEP_BYTES
+        p.queue.push_back(Step {
+            keys: bytes[at].to_u32()
+            yaw: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 1))
+            pitch: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 5))
+            shown
+        })
+    }
+    while p.queue.len().to_i64() > BURST {
+        p.queue.pop_front()
+        p.handled += 1
+    }
+    p.silent = 0
+    true
+}
+
+/// The steps to run this tick, normally one. A tick without a step is made up for later.
+pub fn Input.tick(mut p: Input, new_second: bool) -> Vec<Step> {
+    let run: Vec<Step> = []
+    let queued = p.queue.len().to_i64()
+    p.credit = std.num.min(p.credit + 1, BURST)
+    p.spare = std.num.min(p.spare, queued - 1)
+    let steps: u64 = if queued > QUEUE_HIGH { 2 } else { 1 }
+    if new_second {
+        // Never needed that many in the last second: shorten the queue.
+        if p.spare > 1 { steps = 2 }
+        p.spare = BURST
+    }
+    p.idle = if queued > 0 { 0 } else { p.idle + 1 }
+    for i in 0..steps {
+        if p.credit > 0 && p.queue.pop_front() is .Some(step) {
+            p.credit -= 1
+            p.handled += 1
+            run.push(step)
+        }
+    }
+    if p.idle > BURST {
+        p.credit -= 1
+        run.push(NEUTRAL)
+    }
+    p.silent += 1
+    run
+}

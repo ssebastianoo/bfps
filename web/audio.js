@@ -132,8 +132,22 @@ export function createAudio() {
     heal() {
       if (context) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)
     },
-    message() {
-      if (context) tone(master, 'sine', 1250, 1200, 0.05, 0.05)
+    // A key press in the chat, a little different every time; deleting sounds lower.
+    type(deleting) {
+      if (!context) return
+      const pitch = (deleting ? 0.7 : 1) * (0.88 + Math.random() * 0.24)
+      hiss(master, 6000 * pitch, 1800, 0.16, 0.025)
+      tone(master, 'sine', 300 * pitch, 150, 0.14, 0.04)
+    },
+    messageSent() {
+      if (!context) return
+      hiss(master, 900, 5000, 0.1, 0.12)
+      tone(master, 'sine', 520, 1040, 0.14, 0.12, 0.01)
+    },
+    messageReceived() {
+      if (!context) return
+      tone(master, 'sine', 1180, 1170, 0.12, 0.14)
+      tone(master, 'sine', 790, 780, 0.12, 0.22, 0.07)
     },
     toggleMuted() {
       muted = !muted

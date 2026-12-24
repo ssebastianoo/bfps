@@ -1,0 +1,188 @@
+/// The native game server. `server [port]` listens on 127.0.0.1, port 8080 unless told otherwise.
+///
+/// One thread does everything: it owns the match, waits for the sockets until the next tick is due, and
+/// never blocks on one. A client that doesn't read only fills its own outbox.
+namespace server
+
+const TICK: u64 = 16666667
+/// Behind by more than this (the machine slept), the match goes on from now instead of catching up.
+const MAX_BEHIND: u64 = 15 * TICK
+const LISTENER: u64 = 0xffffffff
+const READ_BYTES: u64 = 16384
+
+/// The sockets of `Server.conns`, by the same index.
+struct Net {
+    poll: std.sys.Poller
+    listener: i32
+    /// -1 for an unused connection.
+    fds: Vec<i32>
+    /// What each one is watched for.
+    interests: Vec<std.sys.Interest>
+}
+
+fn parse_port(text: str) -> Option<u16> {
+    let n = std.num.parse_u64(text) ?? 65536
+    if n <= 65535 { .Some(n.to_u16()) } else { .None }
+}
+
+/// The program is <project>/build/server, wherever it was started from.
+fn find_web() -> str needs { std.sys.Host } fails { std.sys.IoError, std.NotFound } {
+    let program = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
+    std.sys.Fs.resolve("${std.path.parent(program)?}/../web")?
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals } {
+    let .Some(port) = parse_port(std.sys.Env.arg(0) ?? "8080") else {
+        std.sys.Stdio.eprintln("usage: server [port]")
+        return 2
+    }
+    let web = try { find_web()? } catch { _ => {
+        std.sys.Stdio.eprintln("can't find web/ beside the folder this program is in")
+        return 1
+    } }
+    try { serve(web, port)? } catch { e => {
+        let in_use = e.kind == .Other(std.os.EADDRINUSE)
+        let taken = "port $port is already in use: is the server running already?"
+        std.sys.Stdio.eprintln(if in_use { taken } else { "$e" })
+        return 1
+    } }
+    0
+}
+
+fn serve(web: str, port: u16) needs { std.sys.Host, std.sys.Signals } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+    let bound = std.sys.Net.local_port(listener) ?? port
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    let raw = std.os.into_raw(move listener)
+    defer close(raw)
+    let seed = std.sys.Clock.wall().ns & 0xffffffff
+    let s = Server.new(web, seed.to_u32(), std.sys.Clock.now())
+    let net = Net {
+        poll: std.sys.Poll.open()?
+        listener: raw
+        fds: [-1 for i in 0..s.conns.len()]
+        interests: [std.sys.Interest.empty() for i in 0..s.conns.len()]
+    }
+    std.sys.Poll.register(mut net.poll, raw, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    log("blood-fps on http://localhost:$bound")
+    let result = try run(mut s, mut net, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    result?
+}
+
+/// Runs the match until a signal ends it.
+fn run(mut s: Server, mut net: Net, signals: std.sys.SignalWatcher)
+    needs { std.sys.Host, std.sys.Signals } fails { std.sys.IoError } {
+    let next = s.now
+    loop {
+        s.now = std.sys.Clock.now()
+        if s.now > next + MAX_BEHIND { next = s.now }
+        if next <= s.now {
+            if std.sys.Signals.try_recv(signals)? is .Some(_) { break }
+            for i in 0..net.fds.len() {
+                if net.fds[i] >= 0 && s.is_over(i) { net.hang_up(mut s, i) }
+            }
+        }
+        while next <= s.now {
+            s.tick()
+            next += TICK
+        }
+        net.exchange(mut s, next - s.now)?
+    }
+    s.kick_all("the server stopped")
+    // Give the close messages a moment to leave.
+    let end = s.now + SECOND / 10
+    while s.now < end { net.exchange(mut s, end - s.now)? }
+}
+
+/// Sends what is waiting, then handles whatever arrives within `timeout`.
+fn Net.exchange(mut net: Net, mut s: Server, timeout: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    for i in 0..net.fds.len() {
+        if !s.conns[i].outbox.is_empty() { net.flush(mut s, i) }
+    }
+    let ready: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut net.poll, mut ready, .Some(timeout))?
+    s.now = std.sys.Clock.now()
+    for event in ready {
+        let i = event.token.raw
+        if i == LISTENER {
+            net.accept(mut s)
+        } else if net.fds[i] >= 0 && (event.readable || event.hangup || event.error) {
+            net.read(mut s, i)
+        }
+    }
+}
+
+fn Net.accept(mut net: Net, mut s: Server) needs { std.sys.Host } {
+    loop {
+        let listener = std.os.from_raw(net.listener)
+        let accepted: Option<i32> = try { .Some(std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?)) } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let _ = std.os.into_raw(move listener)
+        let .Some(fd) = accepted else { return }
+        let i = s.find_room()
+        if net.fds[i] >= 0 { net.hang_up(mut s, i) }
+        net.fds[i] = fd
+        net.interests[i] = std.sys.Interest.of(.Readable)
+        s.open(i)
+        try { std.sys.Poll.register(mut net.poll, fd, std.sys.Token { raw: i }, net.interests[i])? } catch {
+            std.sys.IoError { .. } => net.hang_up(mut s, i),
+        }
+    }
+}
+
+fn Net.read(mut net: Net, mut s: Server, i: u64) needs { std.sys.Host } {
+    let fd = std.os.from_raw(net.fds[i])
+    let open = try { std.sys.Net.recv_upto(fd, mut s.conns[i].inbox, READ_BYTES)? > 0 } catch { e => is_blocked(e) }
+    let _ = std.os.into_raw(move fd)
+    if open { s.received(i) } else { net.hang_up(mut s, i) }
+}
+
+fn Net.flush(mut net: Net, mut s: Server, i: u64) needs { std.sys.Host } {
+    let fd = std.os.from_raw(net.fds[i])
+    let open = true
+    try {
+        s.conns[i].sent(std.sys.Net.send_from(fd, s.conns[i].outbox, 0)?, s.now)
+        if s.conns[i].outbox.is_empty() && s.conns[i].stage == .Closing { std.sys.Net.shutdown_write(fd)? }
+    } catch { e => { open = is_blocked(e) } }
+    let _ = std.os.into_raw(move fd)
+    if !open {
+        net.hang_up(mut s, i)
+        return
+    }
+    // An HTTP client may have sent its next request already.
+    if s.conns[i].outbox.is_empty() && !s.conns[i].inbox.is_empty() { s.received(i) }
+    net.watch(mut s, i)
+}
+
+/// Asks for room to write while something is left to send. HTTP requests wait until the last answer is out.
+fn Net.watch(mut net: Net, mut s: Server, i: u64) needs { std.sys.Host } {
+    let interest = if s.conns[i].outbox.is_empty() {
+        std.sys.Interest.of(.Readable)
+    } else if s.conns[i].stage == .Http {
+        std.sys.Interest.of(.Writable)
+    } else {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    }
+    if interest == net.interests[i] { return }
+    net.interests[i] = interest
+    try { std.sys.Poll.modify(mut net.poll, net.fds[i], std.sys.Token { raw: i }, interest)? } catch {
+        std.sys.IoError { .. } => net.hang_up(mut s, i),
+    }
+}
+
+fn Net.hang_up(mut net: Net, mut s: Server, i: u64) needs { std.sys.Host } {
+    std.sys.Poll.deregister(mut net.poll, net.fds[i]) ?? ()
+    close(net.fds[i])
+    net.fds[i] = -1
+    s.closed(i)
+}
+
+fn close(raw: i32) needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn is_blocked(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.kind == .Other(std.os.EINTR) }

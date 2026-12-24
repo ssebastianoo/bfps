@@ -1,4 +1,4 @@
-/// The WebAssembly interface of the server and the page. The host allocates every buffer.
+/// The WebAssembly interface of the page. The host allocates every buffer.
 /// Blood code can't call `@export` functions, so these only forward.
 namespace blood_fps
 
@@ -47,32 +47,3 @@ pub fn export_trace(
 pub fn export_clear(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> u32 {
     if is_clear(finite_vec(ax, ay, az), finite_vec(bx, by, bz)) { 1 } else { 0 }
 }
-
-@export("fps_match_size")
-pub fn export_match_size() -> u32 { std.mem.size_of<Match>().to_u32() }
-
-@export("fps_match_start")
-pub fn export_match_start(mut m: Match, seed: u32) { m.start(seed) }
-
-@export("fps_match_join")
-pub fn export_match_join(mut m: Match, slot: u32) { m.join(slot.to_u64()) }
-
-@export("fps_match_leave")
-pub fn export_match_leave(mut m: Match, slot: u32) { m.leave(slot.to_u64()) }
-
-@export("fps_match_input")
-pub fn export_match_input(mut m: Match, slot: u32, keys: u32, yaw: f32, pitch: f32, rewind: f32) {
-    m.input(slot.to_u64(), keys, yaw, pitch, rewind)
-}
-
-@export("fps_match_tick")
-pub fn export_match_tick(mut m: Match) { m.tick() }
-
-@export("fps_match_players")
-pub fn export_match_players(m: Match, mut out: [f32]) { m.write_players(mut out) }
-
-@export("fps_match_targets")
-pub fn export_match_targets(m: Match, mut out: [f32]) { m.write_targets(mut out) }
-
-@export("fps_match_events")
-pub fn export_match_events(mut m: Match, mut out: [f32]) -> u32 { m.take_events(mut out) }

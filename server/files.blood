@@ -1,0 +1,37 @@
+/// Which file a request gets, and who may connect.
+namespace server
+
+const MEDIA_TYPES: [(str, str); 8] = [
+    (".html", "text/html;charset=utf-8"), (".js", "text/javascript;charset=utf-8"),
+    (".css", "text/css;charset=utf-8"), (".wasm", "application/wasm"), (".ttf", "font/ttf"),
+    (".txt", "text/plain;charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png"),
+]
+
+pub fn media_type(path: str) -> str {
+    for t in MEDIA_TYPES {
+        if path.ends_with(t.0) { return t.1.clone() }
+    }
+    "application/octet-stream"
+}
+
+/// The file under `root` that the URL path `path` names. `root` has no symbolic links in it; one that leads
+/// out of it is not followed.
+pub fn find_file(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let name = ""
+    try {
+        std.url.decode_segment(if path == "/" { "/index.html" } else { path }, mut name)?
+        if !name.starts_with("/") || name.contains("\0") { return .None }
+        let file = std.sys.Fs.resolve("$root$name")?
+        if file.starts_with("$root/") && std.sys.Fs.stat(file)?.kind == .File { .Some(file) } else { .None }
+    } catch {
+        std.Malformed { .. } => .None,
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// Only pages from this server may connect. A proxy in front has to forward the Host header.
+pub fn is_own_page(origin: str, host: str) -> bool {
+    let url = try { std.url.parse(origin)? } catch { std.Malformed { .. } => return false }
+    let from = if url.port is .Some(port) { "${url.host}:$port" } else { url.host.clone() }
+    from.len() > 0 && from.eq_ignore_ascii_case(host)
+}

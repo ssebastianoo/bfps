@@ -1,0 +1,70 @@
+/// The binary snapshots. web/net.js describes the format and has to scale the same way.
+namespace server
+
+const METRES: f64 = 300.0
+const SPEED: f64 = 8.0
+const YAW: f64 = 10430.219195527361
+const PITCH: f64 = 20000.0
+/// Of flashes and crouching.
+const PART: f64 = 255.0
+const RADIUS: f64 = 100.0
+const AGE: f64 = 100.0
+const NORMAL: f64 = 127.0
+
+fn scaled(x: f32, scale: f64) -> i64 { std.f64.floor(x.to_f64() * scale + 0.5).to_i64() }
+
+fn put_8(mut out: std.bytes.Bytes, x: f32, scale: f64) { out.push_byte((scaled(x, scale) & 0xff).to_u8()) }
+
+fn put_16(mut out: std.bytes.Bytes, x: f32, scale: f64) { out.push_u16_le((scaled(x, scale) & 0xffff).to_u16()) }
+
+fn put_f32(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
+
+/// The part that is the same for everyone: players, targets and events.
+pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
+    let count: u8 = 0
+    for p in m.players {
+        if p.active != 0.0 { count += 1 }
+    }
+    out.push_byte(count)
+    for slot in 0..blood_fps.MAX_PLAYERS {
+        let p = m.players[slot]
+        if p.active != 0.0 {
+            out.push_byte(slot.to_u8())
+            for x in [p.pos.x, p.pos.y, p.pos.z] { put_16(mut out, x, METRES) }
+            for x in [p.vel.x, p.vel.y, p.vel.z] { put_8(mut out, x, SPEED) }
+            put_16(mut out, p.yaw, YAW)
+            put_16(mut out, p.pitch, PITCH)
+            put_8(mut out, p.grounded, 1.0)
+            put_8(mut out, p.health, 1.0)
+            put_16(mut out, p.kills, 1.0)
+            put_16(mut out, p.deaths, 1.0)
+            put_8(mut out, p.flash, PART)
+            put_8(mut out, p.crouch, PART)
+        }
+    }
+    for t in m.targets {
+        let at = t.centre()
+        for x in [at.x, at.y, at.z] { put_16(mut out, x, METRES) }
+        put_8(mut out, blood_fps.TARGET_RADIUS, RADIUS)
+        out.push_byte(t.health.to_u8())
+        put_8(mut out, t.flash, PART)
+        put_16(mut out, std.f32.min(t.age, 655.35), AGE)
+    }
+    out.push_byte(m.event_count.to_u8())
+    for i in 0..m.event_count.to_u64() {
+        let e = m.events[i]
+        put_8(mut out, e.kind, 1.0)
+        for x in [e.position.x, e.position.y, e.position.z] { put_f32(mut out, x) }
+        for x in [e.normal.x, e.normal.y, e.normal.z] { put_8(mut out, x, NORMAL) }
+        for x in [e.target, e.shooter, e.victim] { put_8(mut out, x, 1.0) }
+    }
+}
+
+/// The part before it, for one player: the tick, how many of their steps were handled, and their record.
+pub fn put_own(mut out: std.bytes.Bytes, tick: u64, handled: u64, p: blood_fps.Player) {
+    out.push_u32_le((tick & 0xffffffff).to_u32())
+    out.push_u32_le((handled & 0xffffffff).to_u32())
+    let record: [f32; 17] = [0.0; 17]
+    p.write(mut record, 0)
+    for x in record { put_f32(mut out, x) }
+}

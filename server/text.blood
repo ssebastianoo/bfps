@@ -1,0 +1,102 @@
+/// Names and chat: only what people can see gets through.
+namespace server
+
+const VARIATION: u32 = 0xfe0f
+const JOINER: u32 = 0x200d
+const KEYCAP: u32 = 0x20e3
+/// Accents and other marks on one letter; more would build towers.
+const MAX_MARKS: u64 = 4
+/// Bytes of the longest emoji: a kiss between two people with skin tones.
+const LONGEST_EMOJI: u64 = 35
+
+/// First and last of each range of controls, private use, and what is invisible or reorders text
+/// (Unicode Cc, Cf, Co, Zl, Zp, Default_Ignorable_Code_Point), the blank braille cell, and U+FFFC to U+FFFF.
+const HIDDEN: [(u32, u32); 29] = [
+    (0x0, 0x1f), (0x7f, 0x9f), (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd),
+    (0x70f, 0x70f), (0x890, 0x891), (0x8e2, 0x8e2), (0x115f, 0x1160), (0x17b4, 0x17b5), (0x180b, 0x180f),
+    (0x200b, 0x200f), (0x2028, 0x202e), (0x2060, 0x206f), (0x2800, 0x2800), (0x3164, 0x3164), (0xe000, 0xf8ff),
+    (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xffff), (0x110bd, 0x110bd),
+    (0x110cd, 0x110cd), (0x13430, 0x1343f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0x10ffff),
+]
+
+/// England, Scotland and Wales: the only emoji spelled with invisible tags.
+const TAG_FLAGS: [str; 3] = [
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+]
+
+fn is_hidden(c: u32) -> bool {
+    for range in HIDDEN {
+        if c >= range.0 && c <= range.1 { return true }
+    }
+    false
+}
+
+fn is_tag_flag(s: str) -> bool {
+    for flag in TAG_FLAGS {
+        if s == flag { return true }
+    }
+    false
+}
+
+/// Only pictographs stay one character when a joiner ties them to another.
+fn is_pictograph(c: u32) -> bool {
+    if c < 0xa9 { return false }
+    let joined = ""
+    joined.push_scalar(c)
+    joined.push("\u{200d}❤")
+    std.text.next_grapheme(joined, 0) == joined.len()
+}
+
+/// Whether `c`, between `last` and `next` in one visible character, may stay.
+fn is_kept(last: u32, c: u32, next: u32) -> bool {
+    if c == VARIATION { return next == KEYCAP || is_pictograph(last) }
+    if c == JOINER { return is_pictograph(next) }
+    !is_hidden(c)
+}
+
+/// Cuts to `max` visible characters.
+pub fn cut(text: str, max: u64) -> str {
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < text.len() {
+        let next = std.text.next_grapheme(text, end)
+        count += 1 + (next - end - 1) / LONGEST_EMOJI
+        if count > max { break }
+        end = next
+    }
+    text[0..end].trim()
+}
+
+/// Strips what is invisible or reorders text, except inside emoji. Returns "" if nothing readable is left.
+pub fn clean(text: str, max: u64) -> str {
+    let out = ""
+    let marks: u64 = 0
+    let start: u64 = 0
+    while start < text.len() {
+        let end = std.text.next_grapheme(text, start)
+        let whole = text[start..end]
+        start = end
+        if is_tag_flag(whole) {
+            out.push(whole)
+            continue
+        }
+        let last: std.text.Char = 0
+        let at: u64 = 0
+        while at < whole.len() {
+            let here = std.text.decode_char(whole, at)
+            at += here.len
+            let c = here.c
+            let next: u32 = if at < whole.len() { std.text.decode_char(whole, at).c } else { 0 }
+            if std.text.is_whitespace(c) {
+                if out.len() > 0 && !out.ends_with(" ") { out.push(" ") }
+            } else if is_kept(last, c, next) {
+                marks = if std.text.char_width(c) == 0 && c != JOINER { marks + 1 } else { 0 }
+                if marks <= MAX_MARKS { out.push_scalar(c) }
+            }
+            last = c
+        }
+    }
+    cut(out, max)
+}

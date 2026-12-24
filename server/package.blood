@@ -1,0 +1,11 @@
+/// The native game server: serves web/ and runs the one match everybody plays in.
+/// Only the pure parts of `http` are used, which parse and write HTTP and WebSocket bytes, but the
+/// capabilities of the whole package have to be granted.
+Package {
+    name: "server"
+    entry: "server.main"
+    deps: [
+        Dep { name: "blood_fps", source: .Path { path: ".." } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

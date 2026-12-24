@@ -25,26 +25,32 @@ fn is_stuck(p: Player) -> bool {
     hits_block(b)
 }
 
-/// A match filled with junk first, as the host's memory may be.
-fn started(seed: u32) -> Match {
-    let m = Match {
-        players: [player_at(1.0, 2.0, 3.0); 50]
-        targets: [Target { health: 9, ..NO_TARGET }; 10]
-        lives: [7; 60]
-        last_life: 99
-        history: [Body { at: math.Vec3.ZERO, crouch: 0.0, life: 3 }; 1500]
-        ticks: 12345
-        events: [NO_EVENT; 128]
-        event_count: 77
-        random: 5
+/// The PLAYER records of all slots, as the page holds them.
+fn player_records(m: Match) -> Vec<f32> {
+    let out = floats(MAX_PLAYERS * PLAYER_FLOATS)
+    for i in 0..MAX_PLAYERS { m.players[i].write(mut out, i * PLAYER_FLOATS) }
+    out
+}
+
+/// The page's record of each target: centre, radius, health, alive, hit flash and age.
+fn target_records(m: Match) -> Vec<f32> {
+    let out = floats(TARGET_COUNT * TARGET_FLOATS)
+    for i in 0..TARGET_COUNT {
+        let t = m.targets[i]
+        let at = i * TARGET_FLOATS
+        put_vec(mut out, at, t.centre())
+        out[at + 3] = TARGET_RADIUS
+        out[at + 4] = t.health.to_f32()
+        out[at + 5] = if t.health > 0 { 1.0 } else { 0.0 }
+        out[at + 6] = t.flash
+        out[at + 7] = t.age
     }
-    m.start(seed)
-    m
+    out
 }
 
 /// Players 0 at z 14 and 1 at z 9, both facing -Z, no targets, no queued events.
 fn duel() -> Match {
-    let m = started(1)
+    let m = Match.new(1)
     for i in 0..TARGET_COUNT {
         m.targets[i] = Target { respawn_in: 1000.0, ..NO_TARGET }
         m.lives[MAX_PLAYERS + i] = 0
@@ -274,7 +280,7 @@ test "a record survives a round trip" (seed: u64, mut random: std.Tape) {
 }
 
 test "prediction equals the server's step" (seed: u64, mut random: std.Tape) {
-    let m = started(seed.to_u32())
+    let m = Match.new(seed.to_u32())
     m.join(4)
     let mine = m.players[4]
     let shots: u64 = 0
@@ -507,7 +513,7 @@ test "the dead come back after 3 s at a free spot, away from others" (seed: u64)
 }
 
 test "a full match spawns everyone in the open" (seed: u64) {
-    let m = started(seed.to_u32())
+    let m = Match.new(seed.to_u32())
     for round in 0..10u64 {
         for i in 0..MAX_PLAYERS {
             m.join(i)
@@ -517,14 +523,14 @@ test "a full match spawns everyone in the open" (seed: u64) {
 }
 
 test "array sizes match their constants" {
-    let m = started(1)
+    let m = Match.new(1)
     assert m.players.len() == MAX_PLAYERS && m.targets.len() == TARGET_COUNT
     assert m.lives.len() == BODY_COUNT && m.history.len() == HISTORY * BODY_COUNT
     assert m.events.len() == MAX_EVENTS
 }
 
 test "50 players spawn, shoot, die and come back all at once" {
-    let m = started(5)
+    let m = Match.new(5)
     for i in 0..MAX_PLAYERS { m.join(i) }
     assert m.event_count == 50
     for n in 0..30u64 {
@@ -547,8 +553,7 @@ test "leaving clears the slot, and the next player there has no past" {
     for i in 0..30u64 { m.tick() }
     m.players[1].kills = 7.0
     m.leave(1)
-    let record = floats(MAX_PLAYERS * PLAYER_FLOATS)
-    m.write_players(mut record)
+    let record = player_records(m)
     for i in 0..PLAYER_FLOATS { assert record[PLAYER_FLOATS + i] == 0.0 }
     assert fire(mut m, 0, 0.0, 0.1).victim == -1.0
     m.join(1)
@@ -563,12 +568,7 @@ test "too many events are dropped safely" {
     let m = duel()
     for i in 0..200u64 { m.join(2) }
     assert m.event_count == 128
-    let out = floats(MAX_EVENTS * EVENT_FLOATS)
-    assert m.take_events(mut out) == 128 && m.take_events(mut out) == 0
-    assert out[0] == EVENT_SPAWN && out[9] == 2.0 && out[1270] == EVENT_SPAWN
-    m.join(2)
-    let small = floats(9)
-    assert m.take_events(mut small) == 0
+    assert m.events[0].victim == 2.0 && m.events[127].kind == EVENT_SPAWN
 }
 
 test "bad numbers and slots are harmless" {
@@ -620,9 +620,9 @@ fn assert_placed(m: Match, i: u64) {
 }
 
 test "every seed places all targets well, and the same way each time" (seed: u64) {
-    let m = started(seed.to_u32())
-    let same = started(seed.to_u32())
-    let other = started(seed.to_u32() + 1)
+    let m = Match.new(seed.to_u32())
+    let same = Match.new(seed.to_u32())
+    let other = Match.new(seed.to_u32() + 1)
     for i in 0..TARGET_COUNT {
         assert_placed(m, i)
         assert m.targets[i].home == same.targets[i].home
@@ -631,7 +631,7 @@ test "every seed places all targets well, and the same way each time" (seed: u64
 }
 
 test "a burst target comes back 2 s later, clear of a crowd" {
-    let m = started(3)
+    let m = Match.new(3)
     for i in 0..MAX_PLAYERS { m.join(i) }
     m.event_count = 0
     m.targets[0].health = 1
@@ -648,10 +648,8 @@ test "a burst target comes back 2 s later, clear of a crowd" {
 }
 
 test "the client's trace agrees with the server's shot" (seed: u64, mut random: std.Tape) {
-    let m = started(seed.to_u32())
+    let m = Match.new(seed.to_u32())
     for i in 0..MAX_PLAYERS { m.join(i) }
-    let players = floats(MAX_PLAYERS * PLAYER_FLOATS)
-    let targets = floats(TARGET_COUNT * TARGET_FLOATS)
     let compared: u64 = 0
     for i in 0..40u64 {
         let slot = random.pick(MAX_PLAYERS)
@@ -661,10 +659,8 @@ test "the client's trace agrees with the server's shot" (seed: u64, mut random: 
             // Aim near somebody.
             let to = m.players[random.pick(MAX_PLAYERS)].pos.sub(p.pos)
             let yaw = wrap_yaw(std.f32.atan2(-to.x, -to.z))
-            m.write_players(mut players)
-            m.write_targets(mut targets)
             let bodies = [NO_BODY; 60]
-            read_bodies(players, targets, mut bodies)
+            read_bodies(player_records(m), target_records(m), mut bodies)
             let guess = trace(p.eye(), look_dir(yaw, 0.0), slot, bodies)
             let real = fire(mut m, slot, yaw, 0.0)
             assert real.position.distance(guess.position) < 0.05

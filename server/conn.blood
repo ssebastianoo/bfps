@@ -1,0 +1,243 @@
+/// One connection: HTTP until it becomes a WebSocket. Everything here works on its two buffers;
+/// `main.blood` moves the bytes between them and the network.
+namespace server
+
+pub const SECOND: u64 = 1000000000
+const REQUEST_TIMEOUT: u64 = 10 * SECOND
+const JOIN_TIMEOUT: u64 = 5 * SECOND
+/// How long the other side gets to read the last bytes.
+const CLOSE_TIMEOUT: u64 = 2 * SECOND
+pub const NEVER: u64 = 0xffffffffffffffff
+/// Bytes; 120 of the longest emoji fit.
+const MAX_PAYLOAD: u64 = 8192
+/// Unsent bytes at which a slow connection misses snapshots and chat.
+const MAX_BUFFERED: u64 = 32768
+/// Unsent bytes at which a connection is given up.
+pub const MAX_OUTBOX: u64 = 1048576
+const MESSAGES_PER_SECOND: f64 = 200.0
+const MESSAGE_BURST: f64 = 1200.0
+
+const CLOSE_PROTOCOL: u16 = 1002
+const CLOSE_NOT_TEXT: u16 = 1007
+const CLOSE_TOO_BIG: u16 = 1009
+/// Every close by the game itself; the reason is for the player to read.
+const CLOSE_GAME: u16 = 4000
+
+@derive(std.Eq, Copy)
+pub enum Stage {
+    Unused
+    Http
+    Socket
+    /// Only the outbox still goes out; what arrives is thrown away.
+    Closing
+}
+
+pub struct Conn {
+    pub stage: Stage
+    pub inbox: std.bytes.Bytes
+    pub outbox: std.bytes.Bytes
+    /// When to hang up, or for a socket that has not joined yet, to refuse it.
+    pub deadline: u64
+    /// The player's slot once they joined.
+    pub slot: Option<u64>
+    /// The fragments of a message so far, and the opcode of the first one; 0 between messages.
+    message: std.bytes.Bytes
+    opcode: u8
+    /// Messages this connection may send right now, as of `counted`.
+    allowance: f64
+    counted: u64
+}
+
+pub fn Conn.new() -> Conn {
+    Conn {
+        stage: .Unused
+        inbox: std.bytes.Bytes.new()
+        outbox: std.bytes.Bytes.new()
+        deadline: NEVER
+        slot: .None
+        message: std.bytes.Bytes.new()
+        opcode: 0
+        allowance: MESSAGE_BURST
+        counted: 0
+    }
+}
+
+pub fn Conn.open(now: u64) -> Conn { Conn { stage: .Http, deadline: now + REQUEST_TIMEOUT, ..Conn.new() } }
+
+pub fn Conn.is_slow(c: Conn) -> bool { c.outbox.len() > MAX_BUFFERED }
+
+pub fn Conn.send(mut c: Conn, opcode: u8, payload: [u8]) {
+    if c.stage == .Socket { http.ws_encode_frame_into(mut c.outbox, true, opcode, payload, .None) }
+}
+
+pub fn Conn.send_text(mut c: Conn, text: str) { c.send(http.WS_OPCODE_TEXT, text) }
+
+pub fn Conn.close(mut c: Conn, now: u64, code: u16, reason: str) {
+    if c.stage != .Socket { return }
+    let payload = std.bytes.Bytes.new()
+    payload.push_u16_be(code)
+    payload.push_str(reason)
+    c.send(http.WS_OPCODE_CLOSE, payload)
+    c.finish(now)
+}
+
+fn Conn.finish(mut c: Conn, now: u64) {
+    c.stage = .Closing
+    c.deadline = now + CLOSE_TIMEOUT
+}
+
+/// Counts one frame; false if there were too many.
+fn Conn.allow(mut c: Conn, now: u64) -> bool {
+    let earned = (now - c.counted).to_f64() / SECOND.to_f64() * MESSAGES_PER_SECOND
+    c.allowance = std.f64.min(MESSAGE_BURST, c.allowance + earned) - 1.0
+    c.counted = now
+    c.allowance >= 0.0
+}
+
+/// A whole message from the client.
+pub struct Message {
+    pub is_text: bool
+    pub bytes: std.bytes.Bytes
+}
+
+/// Takes the next message out of the inbox. Answers pings and closes, and closes the connection if the
+/// client breaks the protocol.
+pub fn Conn.next_message(mut c: Conn, now: u64) -> Option<Message> {
+    let at: u64 = 0
+    let whole: Option<Message> = .None
+    while c.stage == .Socket && whole is .None {
+        match http.ws_decode_frame(c.inbox.view_of()[at..], MAX_PAYLOAD) {
+            .Incomplete => break,
+            .TooLarge { .. } => c.close(now, CLOSE_TOO_BIG, "message too big"),
+            .Malformed => c.close(now, CLOSE_PROTOCOL, "bad frame"),
+            .Frame { frame, consumed } => {
+                at += consumed
+                if !c.allow(now) {
+                    c.close(now, CLOSE_GAME, "too many messages")
+                } else if !frame.masked {
+                    c.close(now, CLOSE_PROTOCOL, "bad frame")
+                } else {
+                    whole = c.take_frame(frame, now)
+                }
+            },
+        }
+    }
+    c.inbox.consume(at)
+    whole
+}
+
+fn Conn.take_frame(mut c: Conn, frame: http.WsFrame, now: u64) -> Option<Message> {
+    if frame.opcode == http.WS_OPCODE_PING { c.send(http.WS_OPCODE_PONG, frame.payload) }
+    if frame.opcode == http.WS_OPCODE_CLOSE {
+        c.send(http.WS_OPCODE_CLOSE, frame.payload)
+        c.finish(now)
+    }
+    if frame.opcode >= http.WS_OPCODE_CLOSE { return .None }
+
+    if (frame.opcode == http.WS_OPCODE_CONTINUATION) != (c.opcode != 0) {
+        c.close(now, CLOSE_PROTOCOL, "bad frame")
+        return .None
+    }
+    if c.message.len() + frame.payload.len() > MAX_PAYLOAD {
+        c.close(now, CLOSE_TOO_BIG, "message too big")
+        return .None
+    }
+    if frame.opcode != http.WS_OPCODE_CONTINUATION { c.opcode = frame.opcode }
+    c.message.push_bytes(frame.payload)
+    if !frame.fin { return .None }
+
+    let is_text = c.opcode == http.WS_OPCODE_TEXT
+    c.opcode = 0
+    let bytes = std.mem.replace(mut c.message, std.bytes.Bytes.new())
+    if is_text && !std.bytes.is_valid_utf8(bytes.view_of()) {
+        c.close(now, CLOSE_NOT_TEXT, "not text")
+        return .None
+    }
+    .Some(Message { is_text, bytes })
+}
+
+/// What an HTTP client asked for.
+pub struct Request {
+    pub method: http.Method
+    pub path: str
+    pub keep_alive: bool
+    /// The WebSocket handshake's key; "" if this isn't one.
+    pub key: str
+    pub origin: str
+    pub host: str
+}
+
+/// The header's value; "" if it isn't there.
+fn header(rx: [u8], head: http.RequestHead, name: str) -> str {
+    let .Ok(at) = try http.header(rx, head, name) else { return "" }
+    std.bytes.to_str(rx[at.off.to_u64()..(at.off + at.len).to_u64()]) ?? ""
+}
+
+/// Takes the next request out of the inbox; a malformed one is answered here.
+pub fn Conn.next_request(mut c: Conn, now: u64, date: [u8]) -> Option<Request> {
+    let scanned: u64 = 0
+    match http.next_head(c.inbox, mut scanned) {
+        .More => .None,
+        .Refused { status, .. } => {
+            c.respond(now, date, Response.text(status, "bad request"), false, false)
+            .None
+        },
+        .Whole { head, end } => {
+            let rx = c.inbox.view_of()
+            let is_handshake = head.method == .Get && head.is_upgrade()
+                && header(rx, head, "upgrade").eq_ignore_ascii_case("websocket")
+                && header(rx, head, "sec-websocket-version") == "13"
+            let request = Request {
+                method: head.method
+                path: http.path(rx, head)
+                // Nothing here takes a body, so the connection ends rather than reading one.
+                keep_alive: head.keep_alive && !head.chunked && head.content_length == 0
+                key: if is_handshake { header(rx, head, "sec-websocket-key") } else { "" }
+                origin: header(rx, head, "origin")
+                host: header(rx, head, "host")
+            }
+            c.inbox.consume(end)
+            .Some(request)
+        },
+    }
+}
+
+pub struct Response {
+    pub status: u16
+    pub kind: str
+    pub body: std.bytes.Bytes
+}
+
+pub fn Response.text(status: u16, text: str) -> Response {
+    let body = std.bytes.Bytes.new()
+    body.push_str(text)
+    Response { status, kind: "text/plain;charset=utf-8", body }
+}
+
+/// Answers a request. `is_head` leaves out the body.
+pub fn Conn.respond(mut c: Conn, now: u64, date: [u8], response: Response, is_head: bool, keep_alive: bool) {
+    let w = http.begin_response(mut c.outbox, response.status, date)
+    http.push_header(mut c.outbox, w, "Content-Type", response.kind)
+    http.push_header(mut c.outbox, w, "Content-Length", "${response.body.len()}")
+    http.push_header(mut c.outbox, w, "Cache-Control", "no-cache")
+    http.push_header(mut c.outbox, w, "X-Content-Type-Options", "nosniff")
+    if !keep_alive { http.push_header(mut c.outbox, w, "Connection", "close") }
+    http.finish_headers(mut c.outbox, move w)
+    if !is_head { c.outbox.push_bytes(response.body) }
+    if keep_alive { c.deadline = now + REQUEST_TIMEOUT } else { c.finish(now) }
+}
+
+/// Turns the connection into a WebSocket; false if the key is no good.
+pub fn Conn.upgrade(mut c: Conn, now: u64, date: [u8], key: str) -> bool {
+    if !http.write_websocket_upgrade(mut c.outbox, key, "", date) { return false }
+    c.stage = .Socket
+    c.deadline = now + JOIN_TIMEOUT
+    c.counted = now
+    true
+}
+
+/// Some of the outbox went out.
+pub fn Conn.sent(mut c: Conn, count: u64, now: u64) {
+    c.outbox.consume(count)
+    if c.stage == .Http { c.deadline = now + REQUEST_TIMEOUT }
+}

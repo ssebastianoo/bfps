@@ -1,58 +1,88 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/banner.svg" width="100%" alt="blood fps: a free-for-all in the dark, for up to 50 players. ten hits kill. burst a drop to heal.">
 
-# blood-fps
+a multiplayer shooter in the browser. the game and its server are written in [Blood](https://github.com/anomalyco/blood).<br>
+the **same code** runs natively on the server and as WebAssembly in the page, so your own moves are instant and the server still decides who dies.<br>
+no engine. no npm packages. no build step for the page.
 
-A multiplayer first-person shooter in the browser: a free-for-all in a dark open arena, for up to 50 players. The game is written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly. A small [Bun](https://bun.sh) server runs the match with it, and the page uses the same code to predict your own moves; plain JavaScript handles input, sound and WebGL 2.
+<img src="assets/arena.png" width="100%" alt="The arena: near-black blocks with thin grey edges, pale figures with name tags, and red blood drops.">
 
-## Run
+## run it
 
-You need Bun and the Blood toolchain, plus LLVM and LLD for the WebAssembly target (`brew install llvm lld` on macOS).
+you need the Blood toolchain, plus LLVM and LLD for WebAssembly (`brew install llvm lld` on macOS).
 
 ```sh
 ./serve.sh      # builds, then runs the game at http://localhost:8080
-blood test      # game logic tests
+blood test      # game and server tests
 ```
 
-If `web/game.wasm` is already built, `bun server/server.js [port]` runs the server alone.
+already built? `build/server [port]` runs the server alone.
 
-## Play with others
+## bring friends
 
-The server only listens on this machine. To share it with your [Tailscale](https://tailscale.com) network:
+the server only listens on this machine. share it with your [Tailscale](https://tailscale.com) network:
 
 ```sh
 tailscale serve --bg --tcp=80 tcp://127.0.0.1:8080
 ```
 
-Others on the tailnet then open `http://<this machine's Tailscale IP>`; `tailscale ip -4` shows it. To stop sharing:
+they open `http://<this machine's Tailscale IP>`. `tailscale ip -4` shows it. to stop sharing:
 
 ```sh
 tailscale serve --tcp=80 off
 ```
 
-## Rules
+## rules
 
-You have 100 health and a hit takes 10, so ten hits kill. Bursting one of the floating red drops takes three hits and gives you 25 health; drops do not count for the score. You respawn 3 seconds after dying, somewhere away from the others. Blocks stop shots, and crouching makes you a smaller target but slow.
+- **ten hits kill.** you have 100 health and a hit takes 10.
+- **drops heal.** three hits burst a red drop and give you 25 health. they do not count for the score.
+- **three seconds** after dying you are back, away from the others.
+- **blocks stop shots.** crouching makes you smaller, and slow.
+- **the menu does not pause.** you can still be shot.
 
-WASD to move, mouse to look, click to shoot (hold to keep firing), Space to jump, Shift to sprint, hold C or Ctrl to crouch, Enter or T to chat, hold Tab for the scores, M to mute, Esc for the menu. The menu does not pause the game: you can still be shot.
+## controls
 
-## Layout
-
-| Path | Contents |
+| | |
 |---|---|
-| `src/arena.blood` | Arena layout and geometry |
-| `src/player.blood` | Movement, collision and camera |
-| `src/weapon.blood` | Shooting and what a shot hits |
-| `src/targets.blood` | Floating drops |
-| `src/match.blood` | The match: players, damage, respawning, scores |
-| `src/exports.blood` | Functions the server and the page call |
-| `src/game_tests.blood` | Tests |
-| `server/server.js` | Serves the page and runs the match |
-| `web/index.html`, `web/style.css` | Page, menu and HUD layout |
-| `web/main.js` | Loading, joining, input and frame loop |
-| `web/net.js` | Connection, prediction and interpolation |
+| **w a s d** | move |
+| **mouse** | look |
+| **click** | shoot, or hold |
+| **space** | jump |
+| **shift** | sprint |
+| **c, ctrl** | crouch, hold |
+| **enter, t** | chat |
+| **tab** | scores, hold |
+| **m** | mute |
+| **esc** | menu |
+
+on Windows and Linux, ctrl+w closes the tab. crouch with c.
+
+## inside
+
+| | |
+|---|---|
+| `src/arena.blood` | arena layout and geometry |
+| `src/player.blood` | movement, collision and camera |
+| `src/weapon.blood` | shooting and what a shot hits |
+| `src/targets.blood` | floating drops |
+| `src/match.blood` | the match: players, damage, respawning, scores |
+| `src/exports.blood` | functions the page calls |
+| `src/game_tests.blood` | tests |
+| `server/main.blood` | the program: sockets and the 60 Hz loop |
+| `server/server.blood` | joining, chat, and what everybody is told |
+| `server/conn.blood` | HTTP and WebSocket connections |
+| `server/input.blood` | input queue and speed limit |
+| `server/snapshot.blood` | the binary snapshots |
+| `server/text.blood` | cleaning names and chat |
+| `server/files.blood` | files and the origin check |
+| `server/server_tests.blood` | tests |
+| `web/index.html`, `web/style.css` | page, menu and HUD layout |
+| `web/main.js` | loading, joining, input and frame loop |
+| `web/net.js` | connection, prediction and interpolation |
 | `web/render.js` | WebGL 2 renderer and effects |
-| `web/hud.js` | Health, scores, kill feed, chat and name tags |
-| `web/audio.js` | Synthesized sounds |
+| `web/hud.js` | health, scores, kill feed, chat and name tags |
+| `web/audio.js` | synthesized sounds |
 | `web/fonts/` | Anton, under the SIL Open Font License |
 
-Created in [T3 Code](https://t3.codes).
+---
+
+design inspired by [blood-lang.org](https://blood-lang.org). created in [T3 Code](https://t3.codes).

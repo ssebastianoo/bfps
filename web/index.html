@@ -28,6 +28,7 @@
     <path class="crosshair" d="M-9 0H-4M4 0H9M0-9V-4M0 4V9"/>
     <path id="marker" d="M-12-12-6-6M12-12 6-6M-12 12-6 6M12 12 6 6"/>
   </svg>
+  <p id="reloading" hidden>reloading</p>
   <div id="dead" hidden>
     <p id="cause" hidden>killed by <span class="stamp"><bdi id="killer"></bdi></span></p>
     <p class="back">back in <b id="countdown"></b></p>
@@ -38,7 +39,7 @@
       <ol id="messages"></ol>
       <input id="message" maxlength="120" placeholder="message" aria-label="message" autocomplete="off" hidden>
     </div>
-    <p class="score"><b id="health">0</b> health <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
+    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
   </div>
 </div>
 
@@ -50,7 +51,8 @@
     </h1>
     <p id="lead">
       a <span class="stamp">free-for-all</span> in an open arena.<br>
-      <span class="stamp">ten hits</span> kill. three seconds later you are back.<br>
+      <span class="stamp">two hits</span> to the body kill. aim for the head, and get close.<br>
+      three seconds later you are back.<br>
       burst a <span class="stamp">red drop</span> for 25 health.
     </p>
     <form id="join">
@@ -68,6 +70,7 @@
         <div><dt>w a s d</dt><dd>move</dd></div>
         <div><dt>mouse</dt><dd>look</dd></div>
         <div><dt>click</dt><dd>shoot, or hold</dd></div>
+        <div><dt>r</dt><dd>reload</dd></div>
         <div><dt>space</dt><dd>jump</dd></div>
         <div><dt>shift</dt><dd>sprint</dd></div>
         <div><dt>c, ctrl</dt><dd>crouch</dd></div>

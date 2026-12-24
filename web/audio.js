@@ -132,6 +132,12 @@ export function createAudio() {
     heal() {
       if (context) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)
     },
+    // The magazine comes out, and a new one clicks in.
+    reload(starting) {
+      if (!context) return
+      hiss(master, starting ? 1800 : 3200, 500, 0.3, 0.05)
+      tone(master, 'triangle', starting ? 420 : 700, starting ? 240 : 520, 0.16, 0.05)
+    },
     // A key press in the chat, a little different every time; deleting sounds lower.
     type(deleting) {
       if (!context) return

@@ -1,7 +1,6 @@
 /// The server's side: one endless free-for-all.
 namespace blood_fps
 
-pub const DAMAGE: f32 = 10.0
 /// Health for bursting a target.
 pub const BURST_HEALTH: f32 = 25.0
 pub const PLAYER_RESPAWN_SECONDS: f32 = 3.0
@@ -99,6 +98,7 @@ fn Match.spawn(mut m: Match, slot: u64) {
         yaw: wrap_yaw(std.f32.atan2(at.x, at.z))
         grounded: 1.0
         health: PLAYER_HEALTH
+        ammo: MAGAZINE
         kills: m.players[slot].kills
         deaths: m.players[slot].deaths
         active: 1.0
@@ -131,14 +131,16 @@ fn Match.shoot(mut m: Match, slot: u64, rewind: f32) {
     let ago = std.f32.clamp(finite(rewind) * STEPS_PER_SECOND, 0.0, MAX_REWIND_STEPS)
     for i in 0..BODY_COUNT { bodies[i] = m.body_ago(i, ago) }
     let p = m.players[slot]
-    let shot = trace(p.eye(), look_dir(p.yaw, p.pitch), slot, bodies)
+    let dir = look_dir(p.yaw, p.pitch)
+    let shot = trace(p.eye(), dir, slot, bodies)
     if shot.kind == EVENT_HIT {
         shot.kind = m.damage_target(shot.target.to_u64())
         if shot.kind == EVENT_BURST {
             m.players[slot].health = std.f32.min(p.health + BURST_HEALTH, PLAYER_HEALTH)
         }
     } else if shot.kind == EVENT_WOUND {
-        shot.kind = m.damage_player(slot, shot.victim.to_u64())
+        let victim = shot.victim.to_u64()
+        shot.kind = m.damage_player(slot, victim, shot_damage(shot, p.eye(), dir, bodies[victim]))
     }
     m.emit(shot)
 }
@@ -184,9 +186,9 @@ fn Match.damage_target(mut m: Match, i: u64) -> f32 {
 }
 
 /// Hurts `victim` and returns the event kind.
-fn Match.damage_player(mut m: Match, shooter: u64, victim: u64) -> f32 {
+fn Match.damage_player(mut m: Match, shooter: u64, victim: u64, damage: f32) -> f32 {
     m.players[victim].flash = 1.0
-    m.players[victim].health -= DAMAGE
+    m.players[victim].health -= damage
     if m.players[victim].health > 0.0 { return EVENT_WOUND }
     m.players[victim].health = 0.0
     m.players[victim].vel = math.Vec3.ZERO

@@ -26,6 +26,7 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #aim { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px; overflow: visible; fill: none; }
 .crosshair { stroke: #fff; stroke-width: 1.5; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
 #marker { stroke: var(--red); stroke-width: 2.5; opacity: 0; }
+#reloading { position: absolute; top: calc(50% + 28px); width: 100%; font-size: 13px; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 #corner { position: absolute; left: 24px; right: 24px; bottom: 18px; }
 .score { color: var(--grey); font-size: 13px; }
 .score b { color: #fff; }

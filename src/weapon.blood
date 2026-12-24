@@ -1,8 +1,22 @@
-/// The gun: fire rate, and the hitscan ray that both the server and the client's guess use.
+/// The gun: fire rate, magazine, damage, and the hitscan ray that both the server and the client's guess use.
 namespace blood_fps
 
 pub const RANGE: f32 = 100.0
 pub const SHOT_SECONDS: f32 = 0.125
+pub const MAGAZINE: f32 = 50.0
+pub const RELOAD_SECONDS: f32 = 1.5
+
+pub const HEAD_DAMAGE: f32 = 75.0
+pub const BODY_DAMAGE: f32 = 50.0
+pub const LEG_DAMAGE: f32 = 25.0
+/// Up to `FULL_RANGE` metres a shot has all its strength; from `WEAK_RANGE` on only `WEAK_PART` of it.
+pub const FULL_RANGE: f32 = 25.0
+pub const WEAK_RANGE: f32 = 75.0
+pub const WEAK_PART: f32 = 0.25
+/// These follow the figure in web/render.js: the head's height, and the hips' height above the feet.
+const HEAD_SIZE: f32 = 0.3
+const HIP: f32 = 0.9
+const CROUCH_HIP: f32 = 0.37
 
 pub const EVENT_FLOATS: u64 = 10
 pub const EVENT_WORLD: f32 = 1.0
@@ -44,15 +58,35 @@ pub fn Event.write(e: Event, mut out: [f32], at: u64) {
     out[at + 9] = e.victim
 }
 
-/// Counts the gun down one step and returns whether it fires.
-pub fn Player.trigger(mut p: Player, fire: bool) -> bool {
+/// Runs the gun for one step and returns whether it fires. Firing an empty magazine reloads.
+pub fn Player.trigger(mut p: Player, fire: bool, reload: bool) -> bool {
+    if p.reload_in > 0.0 {
+        p.reload_in = std.f32.max(p.reload_in - STEP_SECONDS, 0.0)
+        if p.reload_in == 0.0 { p.ammo = MAGAZINE }
+        return false
+    }
+    if reload && p.ammo < MAGAZINE {
+        p.start_reload()
+        return false
+    }
     let waiting = p.cooldown > 0.0
     p.cooldown -= STEP_SECONDS
     if p.cooldown > 0.0 { return false }
     // Time left over from the wait counts towards the next shot, so held fire keeps its rate.
     let spare = if waiting { p.cooldown } else { 0.0 }
     p.cooldown = if fire { SHOT_SECONDS + spare } else { 0.0 }
+    if fire && p.ammo <= 0.0 {
+        p.start_reload()
+        return false
+    }
+    if fire { p.ammo -= 1.0 }
     fire
+}
+
+/// A reload takes longer than the wait between shots, so that wait is over too.
+fn Player.start_reload(mut p: Player) {
+    p.reload_in = RELOAD_SECONDS
+    p.cooldown = 0.0
 }
 
 /// Something a shot can hit: a player's feet or a target's centre. `life` tells one life of a
@@ -101,6 +135,34 @@ pub fn trace(eye: math.Vec3, dir: math.Vec3, shooter: u64, bodies: [Body]) -> Ev
     }
     shot.position = eye.add(dir.scale(nearest))
     shot
+}
+
+/// The part of its damage a shot still does after this many metres.
+fn strength(distance: f32) -> f32 {
+    let far = std.f32.clamp((distance - FULL_RANGE) / (WEAK_RANGE - FULL_RANGE), 0.0, 1.0)
+    1.0 - far * (1.0 - WEAK_PART)
+}
+
+/// How much `shot` hurts the player it hit, whose body was `b`. Always a whole number.
+pub fn shot_damage(shot: Event, eye: math.Vec3, dir: math.Vec3, b: Body) -> f32 {
+    let distance = eye.distance(shot.position)
+    // The hit volume is wider than the figure, so a slanted shot enters it above or below what it
+    // is aimed at. Its height at the middle of the body tells; from right above it is the head.
+    let flat = dir.x * dir.x + dir.z * dir.z
+    let middle = distance
+    if flat > 0.0 {
+        middle = std.f32.max(((b.at.x - eye.x) * dir.x + (b.at.z - eye.z) * dir.z) / flat, distance)
+    }
+    let height = eye.y + dir.y * middle - b.at.y
+    let top = PLAYER_HEIGHT - CROUCH_DROP * b.crouch
+    let full = if shot.normal == math.Vec3.Y || height >= top - HEAD_SIZE {
+        HEAD_DAMAGE
+    } else if height >= std.f32.lerp(HIP, CROUCH_HIP, b.crouch) {
+        BODY_DAMAGE
+    } else {
+        LEG_DAMAGE
+    }
+    std.f32.floor(full * strength(distance) + 0.5)
 }
 
 /// The bodies in PLAYERS and TARGETS records, as a client sees them.

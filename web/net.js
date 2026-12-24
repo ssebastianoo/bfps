@@ -2,12 +2,12 @@
 //
 // Wire format, little endian. Time is counted in server ticks of 1/60 s.
 // Input, binary, client to server:
-//   f64 tick the others were shown at, then per step: u8 keys, f32 yaw, f32 pitch (NaN keeps the look).
+//   f64 tick the others were shown at, then per step: u16 keys, f32 yaw, f32 pitch (NaN keeps the look).
 // Snapshot, binary, server to client:
-//   u32 tick, u32 steps of mine handled so far, my exact PLAYER record (17 x f32),
+//   u32 tick, u32 steps of mine handled so far, my exact PLAYER record (19 x f32),
 //   u8 count, then per player (22 bytes): u8 slot, i16 position x3, i8 velocity x3, u16 yaw, i16 pitch,
 //     u8 grounded, u8 health, u16 kills, u16 deaths, u8 flash, u8 crouch
-//     (cooldown and respawn time are only in my own record, for others they are 0)
+//     (cooldown, respawn time, ammo and reload time are only in my own record, for others they are 0)
 //   10 targets (11 bytes): i16 centre x3, u8 radius, u8 health, u8 flash, u16 age
 //   u8 count, then per event (19 bytes): u8 kind, f32 position x3, i8 normal x3, i8 target, i8 shooter, i8 victim
 // Text is JSON: { name, id } to join; { slot?, roster: [[slot, name]] } on every join and leave;
@@ -15,7 +15,7 @@
 // The server refuses and kicks by closing with a readable reason.
 
 export const PLAYERS = 50
-export const PLAYER_FLOATS = 17
+export const PLAYER_FLOATS = 19
 export const TARGETS = 10
 export const TARGET_FLOATS = 8
 export const EVENT_FLOATS = 10
@@ -23,7 +23,7 @@ export const PLAYER_BYTES = 22
 export const TARGET_BYTES = 11
 export const EVENT_BYTES = 19
 export const INPUT_HEADER = 8
-export const STEP_BYTES = 9
+export const STEP_BYTES = 10
 export const TICKS_PER_SECOND = 60
 // Numbers are multiplied by these on the wire.
 export const SCALE = {
@@ -38,6 +38,7 @@ const CROUCH_DROP = 0.6
 const STEP = 1 / TICKS_PER_SECOND
 const JUMP = 16
 const FIRE = 64
+const RELOAD = 256
 /** Longer frames (a background tab) are cut to this, so at most 6 steps are made at once. */
 const MAX_FRAME = 0.1
 /** How far in the past the others are shown. */
@@ -314,7 +315,7 @@ export function createSession(game) {
   function runSteps(keys, seconds, world) {
     const shots = []
     const steps = []
-    if (isAlive()) latched |= keys & (JUMP | FIRE)
+    if (isAlive()) latched |= keys & (JUMP | FIRE | RELOAD)
     else keys = latched = 0
     time = Math.min(time + seconds, MAX_FRAME)
     while (time >= STEP) {
@@ -333,9 +334,9 @@ export function createSession(game) {
       message.setFloat64(0, shownTick, true)
       steps.forEach((step, i) => {
         const at = INPUT_HEADER + i * STEP_BYTES
-        message.setUint8(at, step.keys)
-        message.setFloat32(at + 1, step.yaw, true)
-        message.setFloat32(at + 5, step.pitch, true)
+        message.setUint16(at, step.keys, true)
+        message.setFloat32(at + 2, step.yaw, true)
+        message.setFloat32(at + 6, step.pitch, true)
       })
       socket.send(message)
       pending.push(...steps)
@@ -361,7 +362,7 @@ export function createSession(game) {
   /** Before joining: the camera circles the arena, looking at its centre. */
   function orbitFrame(seconds) {
     orbit = (orbit + Math.min(seconds, MAX_FRAME) * 0.04) % TAU
-    const view = new Float32Array(13)
+    const view = new Float32Array(15)
     view.set([Math.sin(orbit) * 32, 9, Math.cos(orbit) * 32, orbit, -0.2])
     return {
       slot: -1,
@@ -406,7 +407,7 @@ export function createSession(game) {
       slot,
       view: Float32Array.of(
         x, y + eyeHeight(crouch), z, yaw, pitch, Math.hypot(state[3], state[5]),
-        state[8], state[12], state[13], state[10], isAlive() ? 1 : 0, state[11], crouch,
+        state[8], state[12], state[13], state[10], isAlive() ? 1 : 0, state[11], crouch, state[17], state[18],
       ),
       ...world,
       events,

@@ -12,6 +12,7 @@ const KEYS = {
   KeyD: 8, ArrowRight: 8,
   Space: 16,
   ShiftLeft: 32, ShiftRight: 32,
+  KeyR: 256,
   KeyC: 128, ControlLeft: 128, ControlRight: 128,
 }
 const FIRE = 64
@@ -72,6 +73,7 @@ async function start() {
   let clicked = false // since the last update, so a click shorter than a frame still fires
   let chatting = false
   let health = 0
+  let reloading = false
   const isPlaying = () => joined && document.pointerLockElement === canvas
 
   function release() {
@@ -246,6 +248,9 @@ async function start() {
       audio.heal()
     }
     health = view[9]
+    const reloads = view[10] === 1 && view[14] > 0
+    if (reloads !== reloading && view[10] === 1) audio.reload(reloads)
+    reloading = reloads
 
     game.fps_camera(...view.subarray(0, 5), renderer.resize(), camera, 16)
     const matrix = floats(camera, 16).slice()

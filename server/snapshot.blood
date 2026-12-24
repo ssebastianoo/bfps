@@ -64,7 +64,7 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
 pub fn put_own(mut out: std.bytes.Bytes, tick: u64, handled: u64, p: blood_fps.Player) {
     out.push_u32_le((tick & 0xffffffff).to_u32())
     out.push_u32_le((handled & 0xffffffff).to_u32())
-    let record: [f32; 17] = [0.0; 17]
+    let record: [f32; 19] = [0.0; 19]
     p.write(mut record, 0)
     for x in record { put_f32(mut out, x) }
 }

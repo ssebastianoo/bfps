@@ -1,4 +1,4 @@
-// Everything drawn over the game in HTML: health and score, hit marker, damage, deaths, kill feed, chat, name tags and scoreboard.
+// Everything drawn over the game in HTML: health, bullets and score, hit marker, damage, deaths, kill feed, chat, name tags and scoreboard.
 // Names and messages come from other players, so they only ever go through textContent.
 
 import { PLAYERS, PLAYER_FLOATS } from './net.js'
@@ -226,6 +226,8 @@ export function createHud(isClear) {
       setText('deaths', view[8])
       updateHealth(view[9])
       updateDeath(view[10] === 1, view[11])
+      setText('ammo', view[13])
+      change('reloading', view[10] === 1 && view[14] > 0, (now) => { element('reloading').hidden = !now })
       if (!hud.hidden) updateTags(frame, camera)
     },
     setRoster(list) {

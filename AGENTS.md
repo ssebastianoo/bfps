@@ -25,9 +25,9 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 
 ## Things that must change together
 
-- **Player record** (17 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
+- **Player record** (19 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
 - **Wire format:** described at the top of `web/net.js`; written in `server/snapshot.blood` and read in `server/input.blood`.
-- **Key bits:** `src/player.blood` and `KEYS` in `web/main.js`. They travel as one byte, and all eight bits are taken.
+- **Key bits:** `src/player.blood` and `KEYS` in `web/main.js`. They travel as a `u16`; nine bits are taken.
 - **Rules or controls:** also the menu in `web/index.html` and `README.md`.
 
 ## Rules

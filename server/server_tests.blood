@@ -74,11 +74,11 @@ test "only pages from this server may connect" {
 // Input
 
 /// A message with `n` steps holding `keys`.
-fn steps(n: u64, keys: u8) -> std.bytes.Bytes {
+fn steps(n: u64, keys: u16) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_u64_le(12.5f64.to_bits())
     for i in 0..n {
-        out.push_byte(keys)
+        out.push_u16_le(keys)
         out.push_u32_le(1.5f32.to_bits())
         out.push_u32_le(0.25f32.to_bits())
     }
@@ -87,11 +87,11 @@ fn steps(n: u64, keys: u8) -> std.bytes.Bytes {
 
 test "input messages have to be whole" {
     let p = Input.new()
-    for n in [0u64, 7, 8, 16, 18, 8 + 9 * 9, 5000] { assert !p.receive(std.bytes.Bytes.zeroed(n)) }
+    for n in [0u64, 7, 8, 17, 19, 8 + 9 * 10, 5000] { assert !p.receive(std.bytes.Bytes.zeroed(n)) }
     assert p.queue.len() == 0
-    assert p.receive(steps(8, 3)) && p.queue.len() == 8
+    assert p.receive(steps(8, 259)) && p.queue.len() == 8
     let run = p.tick(false)
-    assert run.len() == 2 && run[0].keys == 3 && run[0].yaw == 1.5 && run[0].pitch == 0.25 && run[0].shown == 12.5
+    assert run.len() == 2 && run[0].keys == 259 && run[0].yaw == 1.5 && run[0].pitch == 0.25 && run[0].shown == 12.5
 }
 
 test "steps run in real time however fast they come" {
@@ -135,7 +135,7 @@ test "a snapshot has the bytes web/net.js reads" {
     let m = blood_fps.Match.new(1)
     m.players[3] = blood_fps.Player {
         pos: math.Vec3.new(1.0, 0.5, -2.0), vel: math.Vec3.new(-1.0, 0.0, 7.5), yaw: 3.1415927, pitch: -1.5
-        grounded: 1.0, health: 90.0, kills: 300.0, deaths: 2.0, flash: 1.0, active: 1.0, crouch: 0.5
+        grounded: 1.0, health: 90.0, kills: 300.0, deaths: 2.0, flash: 1.0, active: 1.0, crouch: 0.5, ammo: 42.0, reload_in: 0.25
         ..blood_fps.NO_PLAYER
     }
     m.event_count = 1
@@ -156,8 +156,9 @@ test "a snapshot has the bytes web/net.js reads" {
 
     let own = std.bytes.Bytes.new()
     put_own(mut own, 0x100000002, 7, m.players[3])
-    assert own.len() == 76 && own.byte(0) == 2 && own.byte(4) == 1 - 1 + 7
+    assert own.len() == 84 && own.byte(0) == 2 && own.byte(4) == 1 - 1 + 7
     assert std.bytes.load_u32_le(own, 8) == 1.0f32.to_bits() && std.bytes.load_u32_le(own, 72) == 0.5f32.to_bits()
+    assert std.bytes.load_u32_le(own, 76) == 42.0f32.to_bits() && std.bytes.load_u32_le(own, 80) == 0.25f32.to_bits()
 }
 
 // Connections

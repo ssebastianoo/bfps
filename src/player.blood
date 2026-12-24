@@ -13,6 +13,7 @@ pub const KEY_JUMP: u32 = 16
 pub const KEY_SPRINT: u32 = 32
 pub const KEY_FIRE: u32 = 64
 pub const KEY_CROUCH: u32 = 128
+pub const KEY_RELOAD: u32 = 256
 
 pub const EYE_HEIGHT: f32 = 1.7
 pub const PLAYER_HEIGHT: f32 = 1.8
@@ -20,7 +21,7 @@ pub const PLAYER_HEIGHT: f32 = 1.8
 pub const CROUCH_DROP: f32 = 0.6
 pub const PLAYER_RADIUS: f32 = 0.35
 pub const PLAYER_HEALTH: f32 = 100.0
-pub const PLAYER_FLOATS: u64 = 17
+pub const PLAYER_FLOATS: u64 = 19
 
 const WALK_SPEED: f32 = 4.5
 const SPRINT_SPEED: f32 = 7.5
@@ -37,7 +38,7 @@ const SKIN: f32 = 0.001
 const FOV_Y: f32 = 1.2217305
 
 /// `pos` is the point between the feet. Yaw 0 looks down -Z; positive yaw turns left.
-/// The fields are the PLAYER record's 17 floats, in order. An unused slot is all zero.
+/// The fields are the PLAYER record's 19 floats, in order. An unused slot is all zero.
 @repr(C)
 @derive(Copy)
 pub struct Player {
@@ -55,6 +56,10 @@ pub struct Player {
     pub active: f32
     /// 0 standing to 1 fully crouched.
     pub crouch: f32
+    /// Bullets left in the magazine.
+    pub ammo: f32
+    /// Seconds until the reload is done; 0 when not reloading.
+    pub reload_in: f32
 }
 
 pub const NO_PLAYER: Player = Player {
@@ -71,6 +76,8 @@ pub const NO_PLAYER: Player = Player {
     flash: 0.0
     active: 0.0
     crouch: 0.0
+    ammo: 0.0
+    reload_in: 0.0
 }
 
 /// NaN and infinities become 0, so they can't spread through the state.
@@ -94,6 +101,8 @@ pub fn Player.read(from: [f32], at: u64) -> Player {
         flash: finite(from[at + 14])
         active: finite(from[at + 15])
         crouch: std.f32.clamp(finite(from[at + 16]), 0.0, 1.0)
+        ammo: finite(from[at + 17])
+        reload_in: finite(from[at + 18])
     }
 }
 
@@ -111,6 +120,8 @@ pub fn Player.write(p: Player, mut out: [f32], at: u64) {
     out[at + 14] = p.flash
     out[at + 15] = p.active
     out[at + 16] = p.crouch
+    out[at + 17] = p.ammo
+    out[at + 18] = p.reload_in
 }
 
 pub fn put_vec(mut out: [f32], at: u64, v: math.Vec3) {
@@ -231,7 +242,7 @@ pub fn Player.step(mut p: Player, keys: u32, yaw: f32, pitch: f32) -> bool {
     }
     p.duck(keys & KEY_CROUCH != 0)
     for i in 0..2u64 { p.walk(keys, STEP_SECONDS / 2.0) }
-    p.trigger(keys & KEY_FIRE != 0)
+    p.trigger(keys & KEY_FIRE != 0, keys & KEY_RELOAD != 0)
 }
 
 /// Writes the column-major view-projection matrix for WebGL clip space (16 floats).

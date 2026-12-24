@@ -3,7 +3,7 @@
 const FOV = 1.2217305
 const GUN_FOV = 1.1
 const PLAYERS = 50
-const PLAYER_FLOATS = 17
+const PLAYER_FLOATS = 19
 const FIGURE_FLOATS = 14
 const SPLATS = 1024
 const SPLAT_FLOATS = 16
@@ -678,6 +678,7 @@ export function createRenderer(canvas, vertices, count) {
   let nextTracer = 0
   let lastSlot = -1
   let recoil = 0
+  let lowered = 0 // 1 while reloading
   let flash = 0
   let flashSeed = 0
   let stride = 0
@@ -928,7 +929,7 @@ export function createRenderer(canvas, vertices, count) {
   }
 
   function resetGun() {
-    recoil = flash = bob = swayX = swayY = lastPitch = 0
+    recoil = lowered = flash = bob = swayX = swayY = lastPitch = 0
     lastYaw = NaN
   }
 
@@ -946,18 +947,19 @@ export function createRenderer(canvas, vertices, count) {
       bob += (Math.min(view[5] / 6, 1.4) * view[6] - bob) * follow
       stride += Math.min(view[5], 12) * seconds * 1.5
       recoil *= Math.exp(-seconds * 13)
+      lowered += ((view[14] > 0.2 ? 1 : 0) - lowered) * follow // back up just before it is done
       flash = Math.max(0, flash - seconds / FLASH_SECONDS)
     }
 
     const crouch = view[12]
     const a = 0.1 - swayX * 0.07 + crouch * 0.025
-    const b = 0.05 - swayY * 0.06 + recoil * 0.1
+    const b = 0.05 - swayY * 0.06 + recoil * 0.1 - lowered * 0.5
     const [sa, ca, sb, cb] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b)]
     pose[0] = ca; pose[1] = 0; pose[2] = -sa
     pose[4] = sa * sb; pose[5] = cb; pose[6] = ca * sb
     pose[8] = sa * cb; pose[9] = -sb; pose[10] = ca * cb
     pose[12] = 0.34 * Math.min(1, aspect / 1.5) + Math.sin(stride) * bob * 0.008 + swayX * 0.02
-    pose[13] = -0.32 + Math.sin(stride * 2) * bob * 0.006 - swayY * 0.015 - crouch * 0.015
+    pose[13] = -0.32 + Math.sin(stride * 2) * bob * 0.006 - swayY * 0.015 - crouch * 0.015 - lowered * 0.1
     pose[14] = -0.42 + recoil * 0.055
     for (let i = 0; i < 3; i++) {
       muzzle[i] = pose[i] * MUZZLE[0] + pose[4 + i] * MUZZLE[1] + pose[8 + i] * MUZZLE[2] + pose[12 + i]

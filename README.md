@@ -1,4 +1,4 @@
-<img src="assets/banner.svg" width="100%" alt="blood fps: a free-for-all in the dark, for up to 50 players. ten hits kill. burst a drop to heal.">
+<img src="assets/banner.svg" width="100%" alt="blood fps: a free-for-all in the dark, for up to 50 players. two hits kill. burst a drop to heal.">
 
 a multiplayer shooter in the browser. the game and its server are written in [Blood](https://github.com/anomalyco/blood).<br>
 the **same code** runs natively on the server and as WebAssembly in the page, so your own moves are instant and the server still decides who dies.<br>
@@ -33,7 +33,9 @@ tailscale serve --tcp=80 off
 
 ## rules
 
-- **ten hits kill.** you have 100 health and a hit takes 10.
+- **aim high.** you have 100 health. a hit takes 75 from the head, 50 from the body and 25 from the legs.
+- **get close.** past 25 metres shots lose strength, down to a quarter at 75.
+- **50 bullets**, then you reload. it takes a second and a half, and shooting with an empty magazine starts it too.
 - **drops heal.** three hits burst a red drop and give you 25 health. they do not count for the score.
 - **three seconds** after dying you are back, away from the others.
 - **blocks stop shots.** crouching makes you smaller, and slow.
@@ -46,6 +48,7 @@ tailscale serve --tcp=80 off
 | **w a s d** | move |
 | **mouse** | look |
 | **click** | shoot, or hold |
+| **r** | reload |
 | **space** | jump |
 | **shift** | sprint |
 | **c, ctrl** | crouch, hold |
@@ -62,7 +65,7 @@ on Windows and Linux, ctrl+w closes the tab. crouch with c.
 |---|---|
 | `src/arena.blood` | arena layout and geometry |
 | `src/player.blood` | movement, collision and camera |
-| `src/weapon.blood` | shooting and what a shot hits |
+| `src/weapon.blood` | shooting, reloading, what a shot hits and how hard |
 | `src/targets.blood` | floating drops |
 | `src/match.blood` | the match: players, damage, respawning, scores |
 | `src/exports.blood` | functions the page calls |
@@ -79,7 +82,7 @@ on Windows and Linux, ctrl+w closes the tab. crouch with c.
 | `web/main.js` | loading, joining, input and frame loop |
 | `web/net.js` | connection, prediction and interpolation |
 | `web/render.js` | WebGL 2 renderer and effects |
-| `web/hud.js` | health, scores, kill feed, chat and name tags |
+| `web/hud.js` | health, bullets, scores, kill feed, chat and name tags |
 | `web/audio.js` | synthesized sounds |
 | `web/fonts/` | Anton, under the SIL Open Font License |
 

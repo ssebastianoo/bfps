@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "blood fps",
-  "short_name": "blood fps",
+  "name": "BFPS",
+  "short_name": "BFPS",
   "description": "A small multiplayer first-person shooter written in Blood.",
   "lang": "en",
   "categories": ["games"],

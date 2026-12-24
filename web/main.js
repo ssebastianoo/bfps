@@ -170,7 +170,7 @@ async function start() {
   let pressed
   menu.addEventListener('mousedown', (event) => { pressed = event.target })
   menu.addEventListener('click', (event) => {
-    if (form.hidden || [pressed, event.target].some((target) => target?.closest('label, button, #error'))) return
+    if (form.hidden || [pressed, event.target].some((target) => target?.closest('label, button, a, #error'))) return
     if (joined || nameInput.value.trim()) form.requestSubmit()
     else nameInput.focus()
   })

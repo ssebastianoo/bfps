@@ -60,6 +60,7 @@ test "pages find their files and nothing else" {
         for path in bad { assert find_file(root, path) is .None }
     }
     assert media_type("/x/game.wasm") == "application/wasm" && media_type("/social.jpg") == "image/jpeg"
+        && media_type("/manifest.webmanifest") == "application/manifest+json"
         && media_type("/x/none") == "application/octet-stream"
 }
 

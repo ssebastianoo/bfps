@@ -74,6 +74,16 @@ on Windows and Linux, ctrl+w closes the tab. crouch with c.
 
 mute is in the menu. hold the phone sideways to see more.
 
+### as an app
+
+the game can be installed, and then opens in its own window without the browser's bars. it still needs a connection.
+
+- **iPhone and iPad:** share, then add to home screen.
+- **Android:** browser menu, then install or add to home screen.
+- **Chrome and Edge on a computer:** the install button in the address bar.
+
+this needs https, or localhost.
+
 ## inside
 
 | | |
@@ -100,6 +110,8 @@ mute is in the menu. hold the phone sideways to see more.
 | `web/render.js` | WebGL 2 renderer and effects |
 | `web/hud.js` | health, bullets, scores, kill feed, chat and name tags |
 | `web/audio.js` | synthesized sounds |
+| `web/favicon.png` | the tab icon: a drop drawn by `web/render.js`, with a glow added |
+| `web/manifest.webmanifest`, `web/icon-*.png` | what browsers need to install the game as an app |
 | `web/social.jpg` | the picture in link previews, made from `assets/social.png` |
 | `web/fonts/` | Anton, under the SIL Open Font License |
 

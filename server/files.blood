@@ -1,11 +1,11 @@
 /// Which file a request gets, and who may connect.
 namespace server
 
-const MEDIA_TYPES: [(str, str); 9] = [
+const MEDIA_TYPES: [(str, str); 10] = [
     (".html", "text/html;charset=utf-8"), (".js", "text/javascript;charset=utf-8"),
     (".css", "text/css;charset=utf-8"), (".wasm", "application/wasm"), (".ttf", "font/ttf"),
     (".txt", "text/plain;charset=utf-8"), (".svg", "image/svg+xml"), (".png", "image/png"),
-    (".jpg", "image/jpeg"),
+    (".jpg", "image/jpeg"), (".webmanifest", "application/manifest+json"),
 ]
 
 pub fn media_type(path: str) -> str {

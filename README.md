@@ -117,4 +117,4 @@ this needs https, or localhost.
 
 ---
 
-design inspired by [blood-lang.org](https://blood-lang.org). created in [T3 Code](https://t3.codes).
+design inspired by [blood-lang.org](https://blood-lang.org).

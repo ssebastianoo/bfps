@@ -2,7 +2,7 @@
 
 import { createAudio } from './audio.js'
 import { createHud } from './hud.js'
-import { createSession } from './net.js'
+import { createSession, VERSION_MISMATCH } from './net.js'
 import { createRenderer } from './render.js'
 
 const KEYS = {
@@ -19,6 +19,8 @@ const FIRE = 64
 const RADIANS_PER_PIXEL = 0.0022
 const CHAT_KEYS = ['Enter', 'NumpadEnter', 'KeyT']
 const NAME_KEY = 'blood-fps-name'
+const RENEWED_KEY = 'blood-fps-renewed'
+const RENEW_MS = 2000 // long enough to read why
 
 const canvas = document.getElementById('view')
 const menu = document.getElementById('menu')
@@ -44,6 +46,17 @@ function alloc(game, bytes) {
   const pointer = game.blood_alloc(bytes, 16) >>> 0
   if (!pointer) throw Error('out of WebAssembly memory')
   return pointer
+}
+
+/** Downloads every file of the page past the browser's cache, which gets the new ones, and reloads. */
+async function renew() {
+  const files = performance.getEntriesByType('resource').map(({ name }) => name)
+    .filter((url) => new URL(url).origin === location.origin)
+  await Promise.allSettled([
+    new Promise((resolve) => setTimeout(resolve, RENEW_MS)),
+    ...[location.href, ...new Set(files)].map(async (url) => (await fetch(url, { cache: 'reload' })).arrayBuffer()),
+  ])
+  location.reload()
 }
 
 async function start() {
@@ -74,7 +87,9 @@ async function start() {
   let chatting = false
   let health = 0
   let reloading = false
-  const isPlaying = () => joined && document.pointerLockElement === canvas
+  const isCaptured = () => document.pointerLockElement === canvas
+  // The chat lets go of the mouse, but the game stays on screen.
+  const isPlaying = () => joined && (chatting || isCaptured())
 
   function release() {
     held.clear()
@@ -90,8 +105,8 @@ async function start() {
   }
 
   function refresh() {
-    const playing = isPlaying()
     showChat(false)
+    const playing = isPlaying()
     hud.show(playing, joined)
     menu.hidden = playing
     lead.hidden = joined
@@ -110,7 +125,7 @@ async function start() {
     errorText.hidden = !message
   }
 
-  // Must be called straight from a click or key press. Browsers also refuse for about a second after Esc.
+  // Must be called straight from a click or key press, except after the chat. Browsers also refuse for about a second after Esc.
   async function capture() {
     try {
       await canvas.requestPointerLock()
@@ -118,6 +133,19 @@ async function start() {
     } catch {
       refused = true
     }
+  }
+
+  // Browsers always free a captured mouse on Esc, which would open the menu. So the chat frees it first,
+  // and may then take it back without a click.
+  function openChat() {
+    showChat(true)
+    document.exitPointerLock()
+  }
+
+  async function closeChat() {
+    showChat(false)
+    await capture()
+    refresh()
   }
 
   async function join() {
@@ -136,8 +164,20 @@ async function start() {
       joined = true
       left = false
       localStorage.setItem(NAME_KEY, name)
+      sessionStorage.removeItem(RENEWED_KEY)
     } catch (error) {
-      showError(error.message)
+      const mismatch = error.message === VERSION_MISMATCH
+      // Only once in a row: if that did not help, the server is the old one.
+      if (mismatch && !sessionStorage.getItem(RENEWED_KEY)) {
+        showError('version mismatch: getting the new version')
+        sessionStorage.setItem(RENEWED_KEY, '1')
+        localStorage.setItem(NAME_KEY, name)
+        await captured
+        document.exitPointerLock()
+        return renew()
+      }
+      sessionStorage.removeItem(RENEWED_KEY)
+      showError(mismatch ? 'version mismatch: the server needs an update' : error.message)
     }
     await captured
     joining = false
@@ -178,11 +218,11 @@ async function start() {
   })
 
   document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement === canvas) refused = false
-    refresh()
+    if (isCaptured()) refused = false
+    if (!chatting) refresh()
   })
   document.addEventListener('mousemove', (event) => {
-    if (isPlaying()) session.look(event.movementX * RADIANS_PER_PIXEL, -event.movementY * RADIANS_PER_PIXEL)
+    if (isCaptured()) session.look(event.movementX * RADIANS_PER_PIXEL, -event.movementY * RADIANS_PER_PIXEL)
   })
   document.addEventListener('mousedown', (event) => {
     if (chatting) event.preventDefault() // keeps the focus in the input
@@ -203,9 +243,9 @@ async function start() {
     if (sending && !event.repeat) {
       const text = messageInput.value.trim()
       if (text) session.chat(text)
-      showChat(false)
+      closeChat()
     } else if (event.key === 'Escape') {
-      showChat(false)
+      closeChat()
     } else if (!opening && !sending && event.key !== 'Tab') {
       return
     }
@@ -218,7 +258,7 @@ async function start() {
     if (event.code === 'KeyM' && !event.repeat) hud.setMuted(audio.toggleMuted())
     if (!isPlaying()) return
     if (CHAT_KEYS.includes(event.code)) {
-      if (!event.repeat) showChat(true)
+      if (!event.repeat) openChat()
     } else if (event.code === 'Tab') hud.showBoard(true)
     else if (event.code in KEYS) held.add(event.code)
     else return

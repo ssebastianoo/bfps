@@ -10,6 +10,11 @@ const IDLE_TICKS: u64 = 60 * TICKS_PER_SECOND
 const MAX_NAME: u64 = 16
 const MAX_CHAT: u64 = 120
 const CHAT_BURST: f64 = 4.0
+/// Has to be the one in web/net.js, which gets newer whenever an old page would no longer work.
+/// Browsers and proxies can keep old scripts for hours.
+const VERSION: i64 = 2
+/// The page compares this text, reloads itself and shows it when it can't.
+const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 
 /// A slot of the match.
 pub struct Player {
@@ -57,6 +62,7 @@ pub fn Server.new(web: str, seed: u32, now: u64) -> Server {
 struct JoinMessage {
     name: str
     id: Option<str>
+    version: Option<i64>
 }
 
 @derive(std.Json)
@@ -113,6 +119,10 @@ fn Server.send_roster(mut s: Server, joined: Option<u64>) {
 fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio } {
     let .Ok(wanted) = try std.json.decode<JoinMessage>(std.bytes.to_str(bytes) ?? "") else {
         s.refuse(i, "bad message")
+        return
+    }
+    if wanted.version != .Some(VERSION) {
+        s.refuse(i, VERSION_MISMATCH)
         return
     }
     let name = clean(wanted.name, MAX_NAME)

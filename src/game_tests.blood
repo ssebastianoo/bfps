@@ -358,44 +358,44 @@ fn damage_at(distance: f32, height: f32, crouch: f32) -> f32 {
     PLAYER_HEALTH - m.players[1].health
 }
 
-test "the head takes 75, the body 50 and the legs 25" {
+test "the head takes 35, the body 20 and the legs 5" {
     for distance in [2.0f32, 5.0, 20.0] {
-        for h in [1.55f32, 1.75] { assert damage_at(distance, h, 0.0) == 75.0 }
-        for h in [0.95f32, 1.45] { assert damage_at(distance, h, 0.0) == 50.0 }
-        for h in [0.1f32, 0.85] { assert damage_at(distance, h, 0.0) == 25.0 }
-        assert damage_at(distance, 0.95, 1.0) == 75.0
-        assert damage_at(distance, 0.6, 1.0) == 50.0
-        assert damage_at(distance, 0.2, 1.0) == 25.0
+        for h in [1.55f32, 1.75] { assert damage_at(distance, h, 0.0) == 35.0 }
+        for h in [0.95f32, 1.45] { assert damage_at(distance, h, 0.0) == 20.0 }
+        for h in [0.1f32, 0.85] { assert damage_at(distance, h, 0.0) == 5.0 }
+        assert damage_at(distance, 0.95, 1.0) == 35.0
+        assert damage_at(distance, 0.6, 1.0) == 20.0
+        assert damage_at(distance, 0.2, 1.0) == 5.0
     }
     // From right above.
     let m = duel()
     m.players[0].pos = math.Vec3.new(0.0, 3.0, 9.1)
     m.input(0, KEY_FIRE, 0.0, -1.55, 0.0)
-    assert m.players[1].health == 25.0
+    assert m.players[1].health == 65.0
 }
 
 test "shots lose strength with distance" {
-    assert damage_at(24.0, 1.2, 0.0) == 50.0
-    let last: f32 = 50.0
+    assert damage_at(24.0, 1.2, 0.0) == 20.0
+    let last: f32 = 20.0
     for distance in [35.0f32, 45.0, 55.0, 65.0, 74.0] {
         let now = damage_at(distance, 1.2, 0.0)
         assert now < last && now == std.f32.floor(now)
         last = now
     }
     assert near(strength(50.0), 0.625)
-    assert damage_at(80.0, 1.2, 0.0) == 13.0 && damage_at(95.0, 1.2, 0.0) == 13.0
+    assert damage_at(80.0, 1.2, 0.0) == 5.0 && damage_at(95.0, 1.2, 0.0) == 5.0
 }
 
-test "50 shots empty the magazine, and the next try reloads" {
+test "20 shots empty the magazine, and the next try reloads" {
     let p = player_at(0.0, 0.0, 14.0)
     let shots: u64 = 0
-    while p.reload_in == 0.0 && shots <= 50 {
+    while p.reload_in == 0.0 && shots <= 20 {
         if p.step(KEY_FIRE, 0.0, 0.0) { shots += 1 }
     }
-    assert shots == 50 && p.ammo == 0.0
+    assert shots == 20 && p.ammo == 0.0
     let steps: u64 = 0
     while !p.step(KEY_FIRE, 0.0, 0.0) && steps < 200 { steps += 1 }
-    assert steps >= 89 && steps <= 91 && p.ammo == 49.0
+    assert steps >= 89 && steps <= 91 && p.ammo == 19.0
 }
 
 test "an empty magazine waits for a shot or the reload key" {
@@ -405,26 +405,26 @@ test "an empty magazine waits for a shot or the reload key" {
     assert p.ammo == 0.0 && p.reload_in == 0.0
     run(mut p, KEY_RELOAD, 1)
     run(mut p, 0, 100)
-    assert p.ammo == 50.0 && p.reload_in == 0.0
+    assert p.ammo == 20.0 && p.reload_in == 0.0
     // A full one is not reloaded; a started one is, between shots too.
     run(mut p, KEY_RELOAD, 1)
     assert p.reload_in == 0.0
     assert p.step(KEY_FIRE, 0.0, 0.0)
     run(mut p, KEY_RELOAD, 1)
-    assert p.reload_in == RELOAD_SECONDS && p.ammo == 49.0
+    assert p.reload_in == RELOAD_SECONDS && p.ammo == 19.0
     // Holding the key does not start over.
     run(mut p, KEY_RELOAD, 100)
-    assert p.ammo == 50.0 && p.reload_in == 0.0
+    assert p.ammo == 20.0 && p.reload_in == 0.0
 }
 
 test "a kill scores both sides" {
     let m = duel()
-    m.players[1].health = 700.0
+    m.players[1].health = 350.0
     for i in 1..=9u64 {
         let e = fire(mut m, 0, 0.0, 0.0)
         assert e.kind == EVENT_WOUND && e.shooter == 0.0 && e.victim == 1.0 && e.target == -1.0
         assert near(e.position.z, 9.0 + PLAYER_RADIUS) && e.normal == math.Vec3.Z
-        assert m.players[1].health == 700.0 - 75.0 * i.to_f32() && m.players[1].flash == 1.0
+        assert m.players[1].health == 350.0 - 35.0 * i.to_f32() && m.players[1].flash == 1.0
     }
     assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_KILL
     assert m.players[1].health == 0.0 && m.players[1].respawn_in == 3.0
@@ -484,6 +484,7 @@ test "nobody hits themselves" {
     m.leave(1)
     for i in 0..40u64 {
         m.players[0].cooldown = 0.0
+        m.players[0].ammo = MAGAZINE
         m.input(0, KEY_FIRE | KEY_BACK, i.to_f32(), -1.5, i.to_f32() / 100.0)
         m.tick()
     }
@@ -510,7 +511,7 @@ test "the nearest of players and targets is hit, and blocks shield both" {
     put_target(mut m, 4, -12.3, -10.0)
     let e = fire(mut m, 0, 0.0, 0.0)
     assert e.kind == EVENT_WORLD && near(e.position.z, -7.6) && e.victim == -1.0 && e.target == -1.0
-    assert m.players[1].health == 25.0 && m.targets[4].health == 3
+    assert m.players[1].health == 65.0 && m.targets[4].health == 3
 }
 
 test "rewind hits where a player was, and only there" {

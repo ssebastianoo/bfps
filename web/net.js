@@ -10,10 +10,14 @@
 //     (cooldown, respawn time, ammo and reload time are only in my own record, for others they are 0)
 //   10 targets (11 bytes): i16 centre x3, u8 radius, u8 health, u8 flash, u16 age
 //   u8 count, then per event (19 bytes): u8 kind, f32 position x3, i8 normal x3, i8 target, i8 shooter, i8 victim
-// Text is JSON: { name, id } to join; { slot?, roster: [[slot, name]] } on every join and leave;
+// Text is JSON: { name, id, version } to join; { slot?, roster: [[slot, name]] } on every join and leave;
 // { chat: text } from a client and { chat: text, slot } to everyone.
 // The server refuses and kicks by closing with a readable reason.
 
+/** Has to be the one in server/server.blood. Raise both whenever an old page would no longer work. */
+export const VERSION = 2
+/** The server's reason for refusing another version. */
+export const VERSION_MISMATCH = 'version mismatch: hard-reload the page'
 export const PLAYERS = 50
 export const PLAYER_FLOATS = 19
 export const TARGETS = 10
@@ -200,7 +204,7 @@ export function createSession(game) {
       ws.binaryType = 'arraybuffer'
       socket = ws
       const timer = setTimeout(() => ws.close(), JOIN_MS)
-      ws.onopen = () => ws.send(JSON.stringify({ name: String(name).slice(0, 32), id }))
+      ws.onopen = () => ws.send(JSON.stringify({ name: String(name).slice(0, 32), id, version: VERSION }))
       ws.onmessage = ({ data }) => {
         if (socket !== ws) return
         receive(data)

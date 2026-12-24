@@ -1,4 +1,4 @@
-<img src="assets/banner.svg" width="100%" alt="blood fps: a free-for-all in the dark, for up to 50 players. two hits kill. burst a drop to heal.">
+<img src="assets/banner.svg" width="100%" alt="blood fps: a free-for-all in the dark, for up to 50 players. five hits kill. burst a drop to heal.">
 
 a multiplayer shooter in the browser. the game and its server are written in [Blood](https://github.com/anomalyco/blood).<br>
 the **same code** runs natively on the server and as WebAssembly in the page, so your own moves are instant and the server still decides who dies.<br>
@@ -33,9 +33,9 @@ tailscale serve --tcp=80 off
 
 ## rules
 
-- **aim high.** you have 100 health. a hit takes 75 from the head, 50 from the body and 25 from the legs.
+- **aim high.** you have 100 health. a hit takes 35 from the head, 20 from the body and 5 from the legs.
 - **get close.** past 25 metres shots lose strength, down to a quarter at 75.
-- **50 bullets**, then you reload. it takes a second and a half, and shooting with an empty magazine starts it too.
+- **20 bullets**, then you reload. it takes a second and a half, and shooting with an empty magazine starts it too.
 - **drops heal.** three hits burst a red drop and give you 25 health. they do not count for the score.
 - **three seconds** after dying you are back, away from the others.
 - **blocks stop shots.** crouching makes you smaller, and slow.

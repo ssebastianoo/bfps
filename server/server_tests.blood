@@ -206,10 +206,10 @@ test "players join, get names, talk, come back and leave" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = Server.new("/web", 1, 0)
         let a = connect(mut s)
-        say(mut s, a, "{\"name\":\" Se\u{200b}ba \",\"id\":\"one\",\"more\":[1]}")
+        say(mut s, a, "{\"version\":$VERSION,\"name\":\" Se\u{200b}ba \",\"id\":\"one\",\"more\":[1]}")
         assert heard(mut s, a) == "{\"slot\":0,\"roster\":[[0,\"Seba\"]]}"
         let b = connect(mut s)
-        say(mut s, b, "{\"name\":\"seba\"}")
+        say(mut s, b, "{\"version\":$VERSION,\"name\":\"seba\"}")
         assert heard(mut s, b) == "{\"slot\":1,\"roster\":[[0,\"Seba\"],[1,\"seba 2\"]]}"
         assert heard(mut s, a) == "{\"roster\":[[0,\"Seba\"],[1,\"seba 2\"]]}"
 
@@ -223,7 +223,7 @@ test "players join, get names, talk, come back and leave" {
 
         // The same page again takes its old place.
         let c = connect(mut s)
-        say(mut s, c, "{\"name\":\"Seba\",\"id\":\"one\"}")
+        say(mut s, c, "{\"version\":$VERSION,\"name\":\"Seba\",\"id\":\"one\"}")
         assert heard(mut s, a).ends_with("closed: joined again") && s.conns[a].stage == .Closing
         assert s.players[0].conn == .Some(c) && s.players[0].name == "Seba"
         s.closed(a)
@@ -237,26 +237,38 @@ test "players join, get names, talk, come back and leave" {
 test "bad messages end the connection with a reason" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = Server.new("/web", 1, 0)
-        for text in ["", "{", "null", "5", "[]", "{\"name\":5}", "{}", "{\"name\":\"x\"} y"] {
+        for text in ["", "{", "null", "5", "[]", "{\"version\":$VERSION,\"name\":5}", "{}", "{\"version\":$VERSION,\"name\":\"x\"} y"] {
             let i = connect(mut s)
             say(mut s, i, text)
             assert heard(mut s, i) == "closed: bad message"
             s.closed(i)
         }
         let i = connect(mut s)
-        say(mut s, i, "{\"name\":\"\u{200b}\"}")
+        say(mut s, i, "{\"version\":$VERSION,\"name\":\"\u{200b}\"}")
         assert heard(mut s, i) == "closed: bad name"
         // Nothing after that counts.
-        say(mut s, i, "{\"name\":\"x\"}")
+        say(mut s, i, "{\"version\":$VERSION,\"name\":\"x\"}")
         assert s.conns[i].slot is .None && s.conns[i].inbox.is_empty() && heard(mut s, i) == ""
         for i in 0..blood_fps.MAX_PLAYERS {
             let c = connect(mut s)
-            say(mut s, c, "{\"name\":\"x\"}")
+            say(mut s, c, "{\"version\":$VERSION,\"name\":\"x\"}")
         }
         assert s.players[49].name == "x 50"
         let last = connect(mut s)
-        say(mut s, last, "{\"name\":\"x\"}")
+        say(mut s, last, "{\"version\":$VERSION,\"name\":\"x\"}")
         assert heard(mut s, last) == "closed: server full"
+    }
+}
+
+test "a page of another version can't join" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        for version in ["", "\"version\":null,", "\"version\":${VERSION - 1},", "\"version\":${VERSION + 1},"] {
+            let i = connect(mut s)
+            say(mut s, i, "{$version\"name\":\"x\"}")
+            assert heard(mut s, i) == "closed: $VERSION_MISMATCH" && s.conns[i].slot is .None
+            s.closed(i)
+        }
     }
 }
 
@@ -264,7 +276,7 @@ test "frames: fragments, pings, and broken ones" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = Server.new("/web", 1, 0)
         let i = connect(mut s)
-        frame(mut s, i, false, 1, std.bytes.of_str("{\"name\":\"\u{e9}").view_of()[0..10])
+        frame(mut s, i, false, 1, std.bytes.of_str("{\"version\":$VERSION,\"name\":\"\u{e9}").view_of()[0..22])
         frame(mut s, i, true, 9, "hello")
         assert heard(mut s, i) == "<10>"
         frame(mut s, i, true, 0, std.bytes.of_str("\u{e9}\"}").view_of()[1..])
@@ -283,7 +295,7 @@ test "frames: fragments, pings, and broken ones" {
         frame(mut s, k, true, 1, "x")
         assert heard(mut s, k) == "closed: bad frame"
         let l = connect(mut s)
-        http.ws_encode_frame_into(mut s.conns[l].inbox, true, 1, "{\"name\":\"x\"}", .None)
+        http.ws_encode_frame_into(mut s.conns[l].inbox, true, 1, "{\"version\":$VERSION,\"name\":\"x\"}", .None)
         s.received(l)
         assert heard(mut s, l) == "closed: bad frame"
         let m = connect(mut s)
@@ -309,7 +321,7 @@ test "connections that say nothing or too much are given up" {
         s.closed(i)
 
         let j = connect(mut s)
-        say(mut s, j, "{\"name\":\"x\"}")
+        say(mut s, j, "{\"version\":$VERSION,\"name\":\"x\"}")
         s.now = 1000 * SECOND
         assert !s.is_over(j)
         // It never reads: snapshots stop, but the match goes on.

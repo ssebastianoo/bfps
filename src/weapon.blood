@@ -3,12 +3,12 @@ namespace blood_fps
 
 pub const RANGE: f32 = 100.0
 pub const SHOT_SECONDS: f32 = 0.125
-pub const MAGAZINE: f32 = 50.0
+pub const MAGAZINE: f32 = 20.0
 pub const RELOAD_SECONDS: f32 = 1.5
 
-pub const HEAD_DAMAGE: f32 = 75.0
-pub const BODY_DAMAGE: f32 = 50.0
-pub const LEG_DAMAGE: f32 = 25.0
+pub const HEAD_DAMAGE: f32 = 35.0
+pub const BODY_DAMAGE: f32 = 20.0
+pub const LEG_DAMAGE: f32 = 5.0
 /// Up to `FULL_RANGE` metres a shot has all its strength; from `WEAK_RANGE` on only `WEAK_PART` of it.
 pub const FULL_RANGE: f32 = 25.0
 pub const WEAK_RANGE: f32 = 75.0

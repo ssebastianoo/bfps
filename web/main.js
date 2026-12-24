@@ -4,6 +4,7 @@ import { createAudio } from './audio.js'
 import { createHud } from './hud.js'
 import { createSession, VERSION_MISMATCH } from './net.js'
 import { createRenderer } from './render.js'
+import { createTouch } from './touch.js'
 
 const KEYS = {
   KeyW: 1, ArrowUp: 1,
@@ -18,6 +19,7 @@ const KEYS = {
 const FIRE = 64
 const SPRINT = 32
 const RADIANS_PER_PIXEL = 0.0022
+const TOUCH_RADIANS_PER_PIXEL = 0.005 // a thumb has less room than a mouse
 const AIM_ZOOM = 1.7
 const AIM_SPEED = 18
 const ESC_MS = 150
@@ -37,6 +39,15 @@ const play = document.getElementById('play')
 const note = document.getElementById('note')
 const errorText = document.getElementById('error')
 const messageInput = document.getElementById('message')
+const muteButton = document.getElementById('mute')
+
+// Without pointer lock there is no playing with a mouse.
+let touch
+function setTouch(value) {
+  touch = value || !canvas.requestPointerLock
+  document.body.classList.toggle('touch', touch)
+}
+setTouch(matchMedia('(pointer: coarse)').matches)
 
 async function loadGame() {
   const response = await fetch('game.wasm')
@@ -65,7 +76,6 @@ async function renew() {
 }
 
 async function start() {
-  if (!canvas.requestPointerLock) throw Error('this game needs a mouse and a browser with pointer lock')
   const game = await loadGame()
   // Never kept: a view goes stale if WebAssembly memory grows.
   const floats = (pointer, length) => new Float32Array(game.memory.buffer, pointer, length)
@@ -74,18 +84,26 @@ async function start() {
   const arenaFloats = game.fps_arena_floats()
   const arena = alloc(game, arenaFloats * 4)
   const vertexCount = game.fps_arena_mesh(arena, arenaFloats)
-  const renderer = createRenderer(canvas, floats(arena, arenaFloats).slice(), vertexCount)
+  const vertices = floats(arena, arenaFloats).slice()
+  let renderer = createRenderer(canvas, vertices, vertexCount)
   game.blood_free(arena, arenaFloats * 4)
 
   const camera = alloc(game, 16 * 4)
   const session = createSession(game)
   const hud = createHud(game.fps_clear)
   const audio = createAudio()
+  const controls = createTouch({
+    look: (dx, dy) => turn(dx, dy, TOUCH_RADIANS_PER_PIXEL),
+    menu: openMenu,
+    chat: () => chatting ? closeChat() : openChat(),
+    scores: hud.showBoard,
+  })
 
   let joining = false
   let joined = false
   let left = false // lost the connection since joining
   let refused = false // the browser did not capture the mouse
+  let touchPlaying = false // in touch mode, where nothing is captured
   const held = new Set()
   let firing = false
   let aiming = false
@@ -94,18 +112,20 @@ async function start() {
   let chatting = false
   let returning = false // from the chat, until the mouse is captured again
   let returned = -Infinity // when it last was
+  let alive = false
   let health = 0
   let reloading = false
   const zoom = () => 1 + (AIM_ZOOM - 1) * aim
   const isCaptured = () => document.pointerLockElement === canvas
   // The chat lets go of the mouse, but the game stays on screen.
-  const isPlaying = () => joined && (chatting || returning || isCaptured())
+  const isPlaying = () => joined && (chatting || returning || touchPlaying || isCaptured())
 
   function release() {
     held.clear()
     firing = false
     aiming = false
     clicked = false
+    controls.release()
     if (isPlaying()) hud.showBoard(false)
   }
 
@@ -113,6 +133,13 @@ async function start() {
     release()
     chatting = visible
     hud.showChat(visible)
+  }
+
+  function labelPlay() {
+    const press = touch ? 'tap' : 'click'
+    if (joining) play.textContent = 'joining'
+    else if (!joined) play.textContent = left ? `${press} to rejoin` : `${press} to join`
+    else play.textContent = refused ? `${press} to play` : 'back to the game'
   }
 
   function refresh() {
@@ -125,9 +152,7 @@ async function start() {
     nameInput.readOnly = joining
     note.hidden = !joined
     play.disabled = joining
-    if (joining) play.textContent = 'joining'
-    else if (!joined) play.textContent = left ? 'click to rejoin' : 'click to join'
-    else play.textContent = refused ? 'click to play' : 'back to the game'
+    labelPlay()
     if (joined && !playing) play.focus({ focusVisible: false })
   }
 
@@ -138,6 +163,12 @@ async function start() {
 
   // Must be called straight from a click or key press, except after the chat. Browsers also refuse for about a second after Esc.
   async function capture() {
+    if (touch) {
+      touchPlaying = true
+      refused = false
+      fillScreen()
+      return
+    }
     try {
       await canvas.requestPointerLock()
       refused = false
@@ -146,17 +177,45 @@ async function start() {
     }
   }
 
+  async function fillScreen() {
+    // iPads have no lock, and they leave fullscreen on every swipe down and for the keyboard.
+    if (!screen.orientation?.lock) return
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+      await screen.orientation.lock('landscape')
+    } catch {
+      // iPhones can do neither, and it is playable without.
+    }
+  }
+
+  function letGo() {
+    touchPlaying = false
+    document.exitPointerLock?.()
+  }
+
+  function openMenu() {
+    letGo()
+    refresh()
+  }
+
+  function turn(dx, dy, speed) {
+    // Slower by as much as things look bigger, so they pass the crosshair at the same speed.
+    const radians = speed / zoom()
+    session.look(dx * radians, -dy * radians)
+  }
+
   // Browsers always free a captured mouse on Esc, which would open the menu. So the chat frees it first,
   // and may then take it back without a click.
   function openChat() {
     returning = false
     showChat(true)
-    document.exitPointerLock()
+    if (!touch) document.exitPointerLock()
   }
 
   function closeChat() {
     showChat(false)
-    returning = true
+    if (touch) messageInput.blur() // puts the keyboard away
+    else returning = true
   }
 
   // If the browser refuses, the game goes on and the next click or key tries again.
@@ -174,6 +233,7 @@ async function start() {
       return
     }
     joining = true
+    if (touch) nameInput.blur()
     showError('')
     refresh()
     const captured = capture()
@@ -191,7 +251,7 @@ async function start() {
         sessionStorage.setItem(RENEWED_KEY, '1')
         localStorage.setItem(NAME_KEY, name)
         await captured
-        document.exitPointerLock()
+        letGo()
         return renew()
       }
       sessionStorage.removeItem(RENEWED_KEY)
@@ -199,9 +259,9 @@ async function start() {
     }
     await captured
     joining = false
-    if (!joined) document.exitPointerLock()
+    if (!joined) letGo()
     refresh()
-    if (!joined) nameInput.focus()
+    if (!joined && !touch) nameInput.focus()
   }
 
   session.onRoster = hud.setRoster
@@ -215,7 +275,7 @@ async function start() {
     returning = false
     left = true
     showError(message)
-    document.exitPointerLock()
+    letGo()
     refresh()
   }
 
@@ -227,11 +287,25 @@ async function start() {
     await capture()
     refresh()
   })
-  // The whole menu is the button, except where there is text to select.
+  muteButton.addEventListener('click', () => hud.setMuted(audio.toggleMuted()))
+  // The mode moves things in the menu, so it waits for the click, or that would miss its button.
+  let fingers = touch
+  document.addEventListener('click', () => {
+    if (menu.hidden || joining) return
+    setTouch(fingers)
+    if (!form.hidden) labelPlay()
+  }, true)
+  document.addEventListener('pointerdown', (event) => {
+    if (!menu.hidden) fingers = event.pointerType !== 'mouse'
+    else if (touch && chatting && !event.target.closest('#message, [data-touch="chat"]')) {
+      messageInput.blur() // back to the game, which closes the chat
+    }
+  }, true)
+  // The whole menu is the button, except where there is text to select. Not for fingers, which scroll it.
   let pressed
   menu.addEventListener('mousedown', (event) => { pressed = event.target })
   menu.addEventListener('click', (event) => {
-    if (form.hidden || [pressed, event.target].some((target) => target?.closest('label, button, a, #error'))) return
+    if (touch || form.hidden || [pressed, event.target].some((target) => target?.closest('label, button, a, #error'))) return
     if (joined || nameInput.value.trim()) form.requestSubmit()
     else nameInput.focus()
   })
@@ -248,11 +322,13 @@ async function start() {
   })
   document.addEventListener('mousemove', (event) => {
     if (!isCaptured()) return
-    // Slower by as much as things look bigger, so they pass the crosshair at the same speed.
-    const turn = RADIANS_PER_PIXEL / zoom()
-    session.look(event.movementX * turn, -event.movementY * turn)
+    turn(event.movementX, event.movementY, RADIANS_PER_PIXEL)
   })
   document.addEventListener('mousedown', (event) => {
+    if (touch) { // browsers make these up from taps
+      if (chatting && event.target !== messageInput) event.preventDefault()
+      return
+    }
     if (returning) takeBack()
     if (chatting) event.preventDefault() // keeps the focus in the input
     else if (!isPlaying()) return
@@ -268,10 +344,15 @@ async function start() {
     if (isPlaying()) event.preventDefault()
   })
   messageInput.addEventListener('input', (event) => audio.type(event.inputType.startsWith('delete')))
+  messageInput.addEventListener('blur', () => {
+    if (touch && chatting) closeChat()
+  })
   function onChatKey(event) {
     // Holding the key that opened the chat must not type it.
     const opening = event.repeat && !messageInput.value && CHAT_KEYS.includes(event.code)
-    const sending = event.key === 'Enter' && !event.isComposing
+    // On-screen keyboards may still be composing the last word when they send; 229 is a key the keyboard keeps.
+    const composing = touch ? event.keyCode === 229 : event.isComposing
+    const sending = event.key === 'Enter' && !composing
     if (sending && !event.repeat) {
       const text = messageInput.value.trim()
       if (text) session.chat(text)
@@ -290,6 +371,7 @@ async function start() {
     if (event.metaKey || (!isPlaying() && event.target === nameInput)) return
     if (event.code === 'KeyM' && !event.repeat) hud.setMuted(audio.toggleMuted())
     if (!isPlaying()) return
+    if (touch && event.code === 'Escape') return openMenu()
     if (returning && !event.repeat) {
       if (event.code === 'Escape') {
         returning = false
@@ -314,19 +396,52 @@ async function start() {
     held.delete(event.code)
   })
   window.addEventListener('blur', release)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) release()
+    else audio.resume()
+  })
+  // iOS may only give the sound back after a touch.
+  for (const type of ['pointerup', 'touchend']) document.addEventListener(type, audio.resume, true)
+
+  // Phones take the graphics away from pages in the background.
+  canvas.addEventListener('webglcontextlost', (event) => event.preventDefault())
+  canvas.addEventListener('webglcontextrestored', () => {
+    try {
+      renderer = createRenderer(canvas, vertices, vertexCount)
+    } catch (error) {
+      // Lost once more on the way: there will be another event.
+      if (!canvas.getContext('webgl2').isContextLost()) stop(error)
+    }
+  })
+
+  function fitKeyboard() {
+    const covered = canvas.clientHeight - visualViewport.offsetTop - visualViewport.height
+    document.documentElement.style.setProperty('--keyboard', `${Math.max(0, Math.round(covered))}px`)
+    // iOS scrolls the page to show the input, and the game with it.
+    if (touch && isPlaying()) window.scrollTo(0, 0)
+  }
+  if (window.visualViewport) {
+    for (const type of ['resize', 'scroll']) visualViewport.addEventListener(type, fitKeyboard)
+  }
+
   // Crouching with Ctrl and walking with W is also "close tab" on Windows and Linux: ask first.
   window.addEventListener('beforeunload', (event) => {
     if (isPlaying() && (held.has('ControlLeft') || held.has('ControlRight'))) event.preventDefault()
   })
 
   function update(seconds) {
-    let keys = firing || clicked ? FIRE : 0
-    for (const code of held) keys |= KEYS[code]
-    if (aiming) keys &= ~SPRINT
+    const thumbs = controls.read()
+    const sighting = aiming || thumbs.aim
+    let keys = firing || clicked || thumbs.fire ? FIRE : 0
+    for (const code of [...held, ...thumbs.codes]) keys |= KEYS[code]
+    if (sighting) keys &= ~SPRINT
     clicked = false
     const frame = session.update(keys, seconds)
     const { view, players, targets, slot, events } = frame
 
+    // Nobody should come back still crouched or aiming.
+    if (alive && view[10] !== 1) controls.stand()
+    alive = view[10] === 1
     if (health > 0 && view[9] > health) {
       hud.onHeal()
       audio.heal()
@@ -336,12 +451,12 @@ async function start() {
     if (reloads !== reloading && view[10] === 1) audio.reload(reloads)
     reloading = reloads
     if (view[10] !== 1) aim = 0
-    else aim += ((aiming && !reloads ? 1 : 0) - aim) * (1 - Math.exp(-AIM_SPEED * seconds))
+    else aim += ((sighting && !reloads ? 1 : 0) - aim) * (1 - Math.exp(-AIM_SPEED * seconds))
     frame.aim = aim
     frame.zoom = zoom()
     hud.setAim(aim)
 
-    game.fps_camera(...view.subarray(0, 5), renderer.resize(), frame.zoom, camera, 16)
+    game.fps_camera(...view.subarray(0, 5), renderer.resize(touch), frame.zoom, camera, 16)
     const matrix = floats(camera, 16).slice()
     for (const event of events) {
       renderer.onEvent(event, frame)
@@ -352,12 +467,20 @@ async function start() {
     renderer.draw({ camera: matrix, view, players, targets, slot, seconds, aim })
   }
 
+  let stopped = false
+  function stop(error) {
+    stopped = true
+    if (touch) openMenu()
+    fail(error)
+  }
+
   let last = performance.now()
   function tick(now) {
+    if (stopped) return
     try {
       update((now - last) / 1000)
     } catch (error) {
-      fail(error)
+      stop(error)
       return
     }
     last = now
@@ -367,7 +490,7 @@ async function start() {
 
   nameInput.value = localStorage.getItem(NAME_KEY) ?? ''
   refresh()
-  nameInput.focus()
+  if (!touch) nameInput.focus()
 }
 
 function fail(error) {

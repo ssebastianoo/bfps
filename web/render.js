@@ -1,6 +1,8 @@
 // WebGL 2 renderer: arena, players, targets, ink splats, particles, gun and film grain.
 
 const FOV = 1.2217305
+const MAX_PIXEL_RATIO = 2
+const TOUCH_PIXEL_RATIO = 1.5 // phones have many pixels and slow GPUs
 const GUN_FOV = 1.1
 const PLAYERS = 50
 const PLAYER_FLOATS = 19
@@ -689,8 +691,8 @@ export function createRenderer(canvas, vertices, count) {
   let lastYaw = NaN
   let lastPitch = 0
 
-  function resize() {
-    const ratio = Math.min(devicePixelRatio, 2)
+  function resize(touch) {
+    const ratio = Math.min(devicePixelRatio, touch ? TOUCH_PIXEL_RATIO : MAX_PIXEL_RATIO)
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio))
     const height = Math.max(1, Math.round(canvas.clientHeight * ratio))
     if (canvas.width !== width || canvas.height !== height) {

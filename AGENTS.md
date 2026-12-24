@@ -28,8 +28,15 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 - **Player record** (19 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
 - **Wire format:** described at the top of `web/net.js`; written in `server/snapshot.blood` and read in `server/input.blood`.
 - **`VERSION`:** in `web/net.js` and `server/server.blood`. Raise both whenever an old page would no longer work with the new server or the new files, such as after a wire format change; browsers keep old scripts for hours. A page of another version clears its cached files and reloads.
-- **Key bits:** `src/player.blood` and `KEYS` in `web/main.js`. They travel as a `u16`; nine bits are taken.
-- **Rules or controls:** also the menu in `web/index.html` and `README.md`.
+- **Key bits:** `src/player.blood` and `KEYS` in `web/main.js`; `web/touch.js` sends the same key codes. They travel as a `u16`; nine bits are taken.
+- **Rules or controls:** also the menu in `web/index.html` (`.keys` and `.gestures`) and `README.md`.
+- **Touch controls:** `#touch` in `web/index.html`, whose `data-touch` names `web/touch.js` looks up. The stick gets the left 45% of the screen there and is 112 px wide; `web/style.css` relies on both.
+
+## Touch
+
+- `main.js` sets the class `touch` on `<body>`, and `--keyboard` on `<html>` to the height the on-screen keyboard covers. CSS goes by the class, never by a media query for the pointer.
+- There is no pointer lock in touch mode. The menu and chat buttons must act inside a real click, and the chat has to focus its input in the same call, or iOS shows no keyboard.
+- Check layout changes from 320x568 to tablets, in both orientations and with safe areas. Buttons are at least 44 px, inputs at least 16 px text, or iOS zooms in.
 
 ## Rules
 

@@ -12,7 +12,7 @@ const MAX_CHAT: u64 = 120
 const CHAT_BURST: f64 = 4.0
 /// Has to be the one in web/net.js, which gets newer whenever an old page would no longer work.
 /// Browsers and proxies can keep old scripts for hours.
-const VERSION: i64 = 3
+const VERSION: i64 = 4
 /// The page compares this text, reloads itself and shows it when it can't.
 const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 

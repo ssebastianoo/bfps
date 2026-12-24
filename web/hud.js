@@ -54,13 +54,15 @@ export function createHud(isClear) {
   let flash
   let killerName = ''
   let roster = []
-  let width = innerWidth
-  let height = innerHeight
-  window.addEventListener('resize', () => {
-    width = innerWidth
-    height = innerHeight
+  // The size of the canvas, not of the window: on phones they differ while bars move or the screen turns.
+  const canvas = element('view')
+  let width = canvas.clientWidth
+  let height = canvas.clientHeight
+  new ResizeObserver(() => {
+    width = canvas.clientWidth
+    height = canvas.clientHeight
     renderBoard()
-  })
+  }).observe(canvas)
 
   // Runs apply(value) only when the value differs from the last one.
   function change(key, value, apply) {
@@ -97,13 +99,16 @@ export function createHud(isClear) {
     if (board.hidden) return
     const row = height <= 480 ? 18 : 23
     const available = Math.max(1, Math.min(BOARD_COLUMNS, Math.floor(width * 0.88 / BOARD_COLUMN_WIDTH)))
-    const fitting = hud.hidden ? PLAYERS : available * Math.max(2, Math.floor((height - 80) / row))
+    // Over the game: what is left after the heading, the padding and, on touch screens, the buttons above.
+    const taken = document.body.classList.contains('touch') ? board.offsetTop + 60 : 80
+    const rows = Math.max(2, Math.floor((height - taken) / row))
+    const fitting = hud.hidden ? PLAYERS : available * rows
     const ranked = roster.map((player, i) => ({ ...player, rank: i + 1 }))
     const list = ranked.slice(0, fitting)
     const me = ranked.find(({ self }) => self)
     if (me && me.rank > fitting) list[fitting - 1] = me
 
-    const columns = Math.min(available, Math.ceil(list.length / BOARD_ROWS) || 1)
+    const columns = Math.min(available, Math.ceil(list.length / (hud.hidden ? BOARD_ROWS : Math.min(BOARD_ROWS, rows))) || 1)
     board.style.setProperty('--row', `${row}px`)
     board.style.setProperty('--columns', columns)
     board.classList.toggle('wide', columns > 1)
@@ -248,7 +253,7 @@ export function createHud(isClear) {
     },
     setMuted(value) {
       element('muted').hidden = !value
-      element('sound').textContent = value ? 'unmute' : 'mute'
+      for (const id of ['sound', 'mute']) element(id).textContent = value ? 'unmute' : 'mute'
     },
   }
 }

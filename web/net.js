@@ -15,7 +15,7 @@
 // The server refuses and kicks by closing with a readable reason.
 
 /** Has to be the one in server/server.blood. Raise both whenever an old page would no longer work. */
-export const VERSION = 3
+export const VERSION = 4
 /** The server's reason for refusing another version. */
 export const VERSION_MISMATCH = 'version mismatch: hard-reload the page'
 export const PLAYERS = 50

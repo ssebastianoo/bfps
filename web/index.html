@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="A small multiplayer first-person shooter written in Blood.">
 <meta name="theme-color" content="#0a0a0a">
 <title>blood fps</title>
@@ -54,6 +54,17 @@
     </div>
     <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
   </div>
+  <div id="touch">
+    <div id="stick" hidden><i id="knob"></i></div>
+    <button type="button" data-touch="menu" aria-label="menu" tabindex="-1">menu</button>
+    <button type="button" data-touch="chat" aria-label="chat" tabindex="-1">chat</button>
+    <button type="button" data-touch="scores" aria-label="scores" tabindex="-1">scores</button>
+    <button type="button" data-touch="fire" aria-label="fire" tabindex="-1">fire</button>
+    <button type="button" data-touch="aim" aria-label="aim" tabindex="-1">aim</button>
+    <button type="button" data-touch="jump" aria-label="jump" tabindex="-1">jump</button>
+    <button type="button" data-touch="crouch" aria-label="crouch" tabindex="-1">crouch</button>
+    <button type="button" data-touch="reload" aria-label="reload" tabindex="-1">reload</button>
+  </div>
 </div>
 
 <main id="menu">
@@ -74,12 +85,13 @@
       <p id="note" hidden>the game goes on without you. you can still be shot.</p>
     </form>
     <p id="error" role="alert" hidden></p>
+    <p id="sideways">turn your phone sideways to see more.</p>
     <div id="info">
       <div id="board" hidden>
         <p><span id="count"></span> <span>kills, deaths</span></p>
         <ol id="ranks"></ol>
       </div>
-      <dl>
+      <dl class="keys">
         <div><dt>w a s d</dt><dd>move</dd></div>
         <div><dt>mouse</dt><dd>look</dd></div>
         <div><dt>click</dt><dd>shoot, or hold</dd></div>
@@ -92,6 +104,15 @@
         <div><dt>tab</dt><dd>scores, hold</dd></div>
         <div><dt>m</dt><dd id="sound">mute</dd></div>
         <div><dt>esc</dt><dd>menu</dd></div>
+      </dl>
+      <dl class="gestures">
+        <div><dt>left thumb</dt><dd>move. push far to sprint</dd></div>
+        <div><dt>right thumb</dt><dd>look</dd></div>
+        <div><dt>fire</dt><dd>shoot, or hold. drag to look</dd></div>
+        <div><dt>aim</dt><dd>tap on, tap off</dd></div>
+        <div><dt>crouch</dt><dd>tap on, tap off</dd></div>
+        <div><dt>scores</dt><dd>tap on, tap off</dd></div>
+        <div><dt>sound</dt><dd><button type="button" id="mute">mute</button></dd></div>
       </dl>
     </div>
     <p id="source"><a href="https://github.com/ssebastianoo/bfps" target="_blank" rel="noopener">github <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.25 9.75 9.5 2.5M4.25 2.25H9.75V7.75"/></svg></a></p>

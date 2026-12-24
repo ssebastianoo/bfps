@@ -15,7 +15,8 @@
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 
-html, body { height: 100%; overflow: hidden; background: var(--black); }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--black); }
+html { -webkit-text-size-adjust: 100%; }
 body { color: #fff; font: 14px/1.7 ui-monospace, "SF Mono", Menlo, monospace; }
 canvas { display: block; width: 100vw; height: 100vh; }
 .filters { position: absolute; }
@@ -56,6 +57,7 @@ bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: e
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  max-height: calc(50vh - 106px); /* for browsers without round() */
   max-height: round(down, 50vh - 106px, 20px);
   overflow: hidden;
   padding: 0;
@@ -168,7 +170,7 @@ h1 svg { flex: none; height: 0.86em; fill: currentColor; }
   font: 700 18px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
   cursor: pointer;
 }
-#play:hover::before { background: #d4d4d4; }
+body:not(.touch) #play:hover::before { background: #d4d4d4; }
 #play:focus-visible { outline: 2px solid #fff; outline-offset: 5px; }
 #play:disabled { padding-left: 0; padding-right: 0; color: var(--grey); cursor: default; }
 #play:disabled::before { content: none; }
@@ -203,6 +205,132 @@ dd { color: var(--grey); }
 
 #source { margin-top: 24px; font-size: 13px; }
 #source a { color: var(--grey); text-decoration: none; }
-#source a:hover { color: #fff; }
+body:not(.touch) #source a:hover { color: #fff; }
 #source a:focus-visible { outline: 2px solid #fff; outline-offset: 5px; }
 #source svg { width: 9px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+
+/* Touch. main.js sets the class; nothing here applies with a mouse. */
+
+#touch, .gestures, #sideways { display: none; }
+
+body.touch {
+  --left: max(8px, env(safe-area-inset-left));
+  --right: max(8px, env(safe-area-inset-right));
+  --top: max(8px, env(safe-area-inset-top));
+  --bottom: max(8px, env(safe-area-inset-bottom));
+  --below: calc(var(--top) + 52px); /* under the small buttons */
+  --chat-top: var(--below);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* Safari cannot type into a field that inherits user-select: none. */
+body.touch :is(input, #error) { -webkit-user-select: text; user-select: text; }
+
+/* Not 100vh, which on phones includes what the browser bars cover. The same box as #hud, so name tags fit. */
+body.touch canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+body.touch #touch { position: absolute; inset: 0; display: block; pointer-events: auto; touch-action: none; }
+
+#stick { position: absolute; width: 112px; height: 112px; margin: -56px; border: 1px solid #ffffff59; border-radius: 50%; background: #0a0a0a40; pointer-events: none; }
+#knob { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px; border-radius: 50%; background: #ffffff59; }
+
+#touch button {
+  position: absolute;
+  padding: 0;
+  border: 1px solid #ffffff59;
+  border-radius: 50%;
+  background: #0a0a0a66;
+  color: #fff;
+  font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace;
+  touch-action: none;
+}
+#touch :is([data-touch=scores], [data-touch=crouch], [data-touch=reload]) { font-size: 11px; }
+#touch .on { border-color: #fff; background: #ffffffd9; color: var(--black); }
+#touch [data-touch=fire].on { background: #ffffff40; color: #fff; }
+
+#touch :is([data-touch=menu], [data-touch=chat], [data-touch=scores]) { top: var(--top); width: 48px; height: 44px; border-radius: 2px; }
+#touch [data-touch=menu] { left: var(--left); }
+#touch [data-touch=chat] { left: calc(var(--left) + 54px); }
+#touch [data-touch=scores] { left: calc(var(--left) + 108px); }
+
+/* An arc around fire, for the right thumb. All of it stays out of the left 45%, where touch.js has the stick. */
+#touch [data-touch=fire] { right: calc(var(--right) + 4px); bottom: calc(var(--bottom) + 4px); width: 84px; height: 84px; font-size: 14px; }
+#touch [data-touch=jump] { right: calc(var(--right) + 94px); bottom: calc(var(--bottom) + 12px); width: 56px; height: 56px; }
+#touch [data-touch=crouch] { right: calc(var(--right) + 92px); bottom: calc(var(--bottom) + 78px); width: 52px; height: 52px; }
+#touch [data-touch=aim] { right: calc(var(--right) + 18px); bottom: calc(var(--bottom) + 96px); width: 56px; height: 56px; }
+#touch [data-touch=reload] { right: calc(var(--right) + 158px); bottom: calc(var(--bottom) + 8px); width: 48px; height: 48px; }
+
+/* The thumbs cover the lower corners, so everything to read moves up. */
+body.touch #corner { inset: 0; }
+body.touch .score {
+  position: absolute;
+  left: calc(var(--left) + 168px);
+  right: var(--right);
+  top: var(--top);
+  height: 44px;
+  line-height: 22px;
+  align-content: center;
+}
+body.touch #feed { top: var(--below); right: var(--right); font-size: 12px; }
+body.touch #feed li:nth-last-child(n+4) { display: none; }
+body.touch #dead { top: calc(50% - 28px); font-size: 15px; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+body.touch #dead .stamp { text-shadow: none; }
+
+/* The input is at the top, so it is above any keyboard before its height is known, and iOS does not scroll the page. */
+body.touch #chat {
+  position: absolute;
+  left: var(--left);
+  top: var(--chat-top);
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 38vw);
+  margin: 0;
+}
+body.touch #messages { max-height: calc(50vh - 32px - var(--chat-top)); }
+@supports (height: round(down, 1dvh, 1px)) {
+  body.touch #messages { max-height: round(down, 50dvh - 32px - var(--chat-top), 20px); }
+  body.touch #chat.open #messages { max-height: round(down, min(50dvh - 32px, 100dvh - var(--keyboard, 0px)) - var(--chat-top) - 48px, 20px); }
+}
+/* Under 16px iOS zooms in. */
+body.touch #message { z-index: 1; order: -1; position: relative; height: 44px; margin: 0 0 4px; font-size: 16px; pointer-events: auto; }
+
+body.touch #hud #board { top: var(--below); width: calc(100vw - var(--left) - var(--right)); transform: translateX(-50%); }
+
+/* Name and play come before the text, so they are in reach on the smallest screen. */
+body.touch #menu {
+  padding: max(20px, env(safe-area-inset-top)) max(20px, 6vw, env(safe-area-inset-right))
+    calc(max(20px, env(safe-area-inset-bottom)) + var(--keyboard, 0px)) max(20px, 6vw, env(safe-area-inset-left));
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+body.touch .sheet { display: flex; flex-direction: column; }
+body.touch :is(h1, #join, #error, #sideways) { order: -1; }
+body.touch h1 { font-size: min(18vw, 22vh, 260px); }
+body.touch :is(#name, #play) { min-height: 44px; }
+body.touch #lead { margin-bottom: 24px; }
+body.touch .keys { display: none; }
+body.touch .gestures { display: grid; order: -1; } /* before a long scoreboard */
+#mute { margin: -12px -2ch; padding: 12px 2ch; border: 0; background: none; color: #fff; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+body.touch #source a { display: inline-block; padding: 11px 2ch 11px 0; }
+
+/* The keyboard leaves very little of a phone held sideways: the input goes next to the small buttons. */
+@media (max-height: 500px) and (min-width: 561px) {
+  body.touch #chat.open { --chat-top: var(--top); left: calc(var(--left) + 168px); }
+  body.touch #hud:has(#chat.open) .score { visibility: hidden; }
+}
+
+/* Tablets are held higher up. */
+@media (min-height: 500px) { body.touch #touch { --bottom: max(32px, env(safe-area-inset-bottom)); } }
+@media (min-height: 700px) and (min-width: 700px) { body.touch #touch { --bottom: 80px; --right: max(20px, env(safe-area-inset-right)); } }
+
+@media (max-width: 560px) {
+  body.touch { --chat-top: calc(var(--below) + 92px); }
+  body.touch .score { left: var(--left); top: var(--below); height: 22px; font-size: min(13px, 3.4vw); }
+  body.touch #muted { position: absolute; right: 0; top: -41px; }
+  body.touch #feed { top: calc(var(--below) + 26px); }
+  body.touch #feed bdi { max-width: 12ch; }
+  body.touch #chat { width: min(420px, 100vw - var(--left) - var(--right)); }
+  body.touch #sideways { display: block; margin-bottom: 20px; color: var(--grey); }
+  #touch [data-touch=reload] { right: calc(var(--right) + 22px); bottom: calc(var(--bottom) + 160px); }
+}

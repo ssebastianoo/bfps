@@ -60,6 +60,20 @@ tailscale serve --tcp=80 off
 
 on Windows and Linux, ctrl+w closes the tab. crouch with c.
 
+### on phones and tablets
+
+| | |
+|---|---|
+| **left thumb** | move. push far forward to sprint |
+| **right thumb** | drag to look |
+| **fire** | shoot, or hold. drag from it to look |
+| **aim, crouch** | tap on, tap off |
+| **jump, reload** | tap |
+| **chat, menu** | tap |
+| **scores** | tap on, tap off |
+
+mute is in the menu. hold the phone sideways to see more.
+
 ## inside
 
 | | |
@@ -81,6 +95,7 @@ on Windows and Linux, ctrl+w closes the tab. crouch with c.
 | `server/server_tests.blood` | tests |
 | `web/index.html`, `web/style.css` | page, menu and HUD layout |
 | `web/main.js` | loading, joining, input and frame loop |
+| `web/touch.js` | stick, buttons and looking around on touch screens |
 | `web/net.js` | connection, prediction and interpolation |
 | `web/render.js` | WebGL 2 renderer and effects |
 | `web/hud.js` | health, bullets, scores, kill feed, chat and name tags |

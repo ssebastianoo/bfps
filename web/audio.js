@@ -7,6 +7,8 @@ const VOLUME = 0.5
 export function createAudio() {
   let context, master, noise
   let muted = false
+  // Sounds made while the browser holds the context back would all play at once later.
+  const isRunning = () => context?.state === 'running'
 
   function create() {
     context = new AudioContext()
@@ -106,8 +108,12 @@ export function createAudio() {
       if (!context) create()
       context.resume()
     },
+    // iOS interrupts the sound of pages in the background, and may refuse to go on.
+    resume() {
+      if (context && !isRunning()) context.resume().catch(() => {})
+    },
     onEvent(event, { slot, view, players }) {
-      if (!context) return
+      if (!isRunning()) return
       const [kind, x, , z] = event
       const shooter = event[8]
       const victim = event[9]
@@ -130,28 +136,28 @@ export function createAudio() {
       else if (kind === 4 || kind === 7) burst(placed(x, z, view))
     },
     heal() {
-      if (context) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)
+      if (isRunning()) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)
     },
     // The magazine comes out, and a new one clicks in.
     reload(starting) {
-      if (!context) return
+      if (!isRunning()) return
       hiss(master, starting ? 1800 : 3200, 500, 0.3, 0.05)
       tone(master, 'triangle', starting ? 420 : 700, starting ? 240 : 520, 0.16, 0.05)
     },
     // A key press in the chat, a little different every time; deleting sounds lower.
     type(deleting) {
-      if (!context) return
+      if (!isRunning()) return
       const pitch = (deleting ? 0.7 : 1) * (0.88 + Math.random() * 0.24)
       hiss(master, 6000 * pitch, 1800, 0.16, 0.025)
       tone(master, 'sine', 300 * pitch, 150, 0.14, 0.04)
     },
     messageSent() {
-      if (!context) return
+      if (!isRunning()) return
       hiss(master, 900, 5000, 0.1, 0.12)
       tone(master, 'sine', 520, 1040, 0.14, 0.12, 0.01)
     },
     messageReceived() {
-      if (!context) return
+      if (!isRunning()) return
       tone(master, 'sine', 1180, 1170, 0.12, 0.14)
       tone(master, 'sine', 790, 780, 0.12, 0.22, 0.07)
     },

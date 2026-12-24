@@ -34,6 +34,7 @@ export function createHud(isClear) {
   const hud = element('hud')
   const aim = element('aim')
   const marker = element('marker')
+  const crosshair = aim.querySelector('.crosshair')
   const vignette = element('vignette')
   const dead = element('dead')
   const feed = element('feed')
@@ -237,6 +238,13 @@ export function createHud(isClear) {
       }
       roster = list
       renderBoard()
+    },
+    // Down the sights a dot takes the place of the crosshair.
+    setAim(value) {
+      change('aim', value.toFixed(2), (now) => {
+        crosshair.style.opacity = 1 - now
+        element('dot').style.opacity = now
+      })
     },
     setMuted(value) {
       element('muted').hidden = !value

@@ -255,12 +255,22 @@ test "every mesh face points outwards and winds counter-clockwise" {
 test "the camera puts a point straight ahead in the middle of the screen" {
     let eye = math.Vec3.new(3.0, 1.7, 14.0)
     let m = floats(16)
-    camera(eye, -0.7, -0.3, 1.5, mut m)
+    camera(eye, -0.7, -0.3, 1.5, 1.0, mut m)
     let at = eye.add(look_dir(-0.7, -0.3).scale(8.0))
     let x = m[0] * at.x + m[4] * at.y + m[8] * at.z + m[12]
     let y = m[1] * at.x + m[5] * at.y + m[9] * at.z + m[13]
     let w = m[3] * at.x + m[7] * at.y + m[11] * at.z + m[15]
     assert near(x, 0.0) && near(y, 0.0) && near(w, 8.0)
+}
+
+test "zooming in makes things bigger around the middle of the screen" {
+    let at = math.Vec3.new(0.5, 0.8, -8.0)
+    let far = floats(16)
+    let close = floats(16)
+    camera(math.Vec3.ZERO, 0.0, 0.0, 1.5, 1.0, mut far)
+    camera(math.Vec3.ZERO, 0.0, 0.0, 1.5, 2.0, mut close)
+    assert near(close[0], 2.0 * far[0]) && near(close[5], 2.0 * far[5])
+    assert near(close[3] * at.x + close[7] * at.y + close[11] * at.z + close[15], 8.0)
 }
 
 test "blocks hide points behind them" {
@@ -671,7 +681,7 @@ test "bad numbers and slots are harmless" {
             p.write(mut out, 0)
             for v in out { assert std.f32.is_finite(v) }
             let cam = floats(16)
-            camera(finite_vec(x, y, x), y, x, y, mut cam)
+            camera(finite_vec(x, y, x), y, x, y, x, mut cam)
             for v in cam { assert !std.f32.is_nan(v) }
         }
     }

@@ -6,6 +6,18 @@
 <meta name="description" content="A small multiplayer first-person shooter written in Blood.">
 <meta name="theme-color" content="#0a0a0a">
 <title>blood fps</title>
+<!-- Link previews. Other sites read these, so the addresses have to be whole. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="blood fps">
+<meta property="og:title" content="blood fps">
+<meta property="og:description" content="a free-for-all in the dark, for up to 50 players. play in the browser.">
+<meta property="og:url" content="https://bfps.gir8.it/">
+<meta property="og:image" content="https://bfps.gir8.it/social.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="675">
+<meta property="og:image:alt" content="blood fps: a dark arena full of pale figures, red blood and the player's gun.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a0a0a'/%3E%3Cpath transform='translate(32 32) scale(.1) translate(-512 -522.75)' fill='%23dc1f3a' d='M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/Anton-Regular.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="style.css">
@@ -26,6 +38,7 @@
   <div id="tags"></div>
   <svg id="aim" viewBox="-20 -20 40 40" aria-hidden="true">
     <path class="crosshair" d="M-9 0H-4M4 0H9M0-9V-4M0 4V9"/>
+    <circle id="dot" r="1.5"/>
     <path id="marker" d="M-12-12-6-6M12-12 6-6M-12 12-6 6M12 12 6 6"/>
   </svg>
   <p id="reloading" hidden>reloading</p>
@@ -70,6 +83,7 @@
         <div><dt>w a s d</dt><dd>move</dd></div>
         <div><dt>mouse</dt><dd>look</dd></div>
         <div><dt>click</dt><dd>shoot, or hold</dd></div>
+        <div><dt>right click</dt><dd>aim, hold</dd></div>
         <div><dt>r</dt><dd>reload</dd></div>
         <div><dt>space</dt><dd>jump</dd></div>
         <div><dt>shift</dt><dd>sprint</dd></div>

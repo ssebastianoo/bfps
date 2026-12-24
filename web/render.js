@@ -457,6 +457,7 @@ function dropMesh() {
 }
 
 const MUZZLE = [0, 0.047, -0.735]
+const SIGHT = 0.15 // how far below the eye the gun is when aiming: its sights end just under the dot
 // Where a figure holds its gun, from the shoulders' middle: right, up, forward, and its size.
 const HELD = [0.1, -0.1, 0.1, 0.8]
 
@@ -769,10 +770,10 @@ export function createRenderer(canvas, vertices, count) {
     }
   }
 
-  function ownMuzzle(view) {
+  function ownMuzzle(view, zoom) {
     const [sy, cy, sp, cp] = [Math.sin(view[3]), Math.cos(view[3]), Math.sin(view[4]), Math.cos(view[4])]
-    // Same place on screen, but seen through the world's wider projection.
-    const scale = Math.tan(FOV / 2) / Math.tan(GUN_FOV / 2)
+    // Same place on screen, but seen through the world's projection.
+    const scale = Math.tan(FOV / 2) / Math.tan(GUN_FOV / 2) / zoom
     const [x, y, z] = [muzzle[0] * scale, muzzle[1] * scale, muzzle[2]]
     return [
       view[0] + x * cy + y * sy * sp + z * sy * cp,
@@ -828,7 +829,7 @@ export function createRenderer(canvas, vertices, count) {
     }
   }
 
-  function onEvent(event, { slot, view, players }) {
+  function onEvent(event, { slot, view, players, zoom }) {
     const [kind, x, y, z, nx, ny, nz, , shooter, victim, confirm] = event
     if (kind === 8) {
       if (victim >= 0) bodies[victim].shown = false
@@ -843,7 +844,7 @@ export function createRenderer(canvas, vertices, count) {
         recoil = 1
         flash = 1
         flashSeed = Math.random()
-        addTracer(true, ownMuzzle(view), event)
+        addTracer(true, ownMuzzle(view, zoom), event)
       } else if (players[shooter * PLAYER_FLOATS + 15] > 0) {
         bodies[shooter].flash = 1
         bodies[shooter].seed = Math.random()
@@ -933,7 +934,7 @@ export function createRenderer(canvas, vertices, count) {
     lastYaw = NaN
   }
 
-  function moveGun(view, seconds) {
+  function moveGun(view, seconds, aim) {
     const turn = view[3] - lastYaw
     const yaw = Math.atan2(Math.sin(turn), Math.cos(turn)) || 0 // 0 on the first frame
     const pitch = Number.isNaN(lastYaw) ? 0 : view[4] - lastPitch
@@ -952,14 +953,17 @@ export function createRenderer(canvas, vertices, count) {
     }
 
     const crouch = view[12]
-    const a = 0.1 - swayX * 0.07 + crouch * 0.025
-    const b = 0.05 - swayY * 0.06 + recoil * 0.1 - lowered * 0.5
+    // Aiming brings the sights in front of the eye and calms everything down.
+    const hip = 1 - aim
+    const calm = 1 - 0.8 * aim
+    const a = (0.1 + crouch * 0.025) * hip - swayX * 0.07 * calm
+    const b = 0.05 * hip - swayY * 0.06 * calm + recoil * 0.1 * calm - lowered * 0.5
     const [sa, ca, sb, cb] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b)]
     pose[0] = ca; pose[1] = 0; pose[2] = -sa
     pose[4] = sa * sb; pose[5] = cb; pose[6] = ca * sb
     pose[8] = sa * cb; pose[9] = -sb; pose[10] = ca * cb
-    pose[12] = 0.34 * Math.min(1, aspect / 1.5) + Math.sin(stride) * bob * 0.008 + swayX * 0.02
-    pose[13] = -0.32 + Math.sin(stride * 2) * bob * 0.006 - swayY * 0.015 - crouch * 0.015 - lowered * 0.1
+    pose[12] = 0.34 * Math.min(1, aspect / 1.5) * hip + (Math.sin(stride) * bob * 0.008 + swayX * 0.02) * calm
+    pose[13] = -0.32 * hip - SIGHT * aim + (Math.sin(stride * 2) * bob * 0.006 - swayY * 0.015) * calm - crouch * 0.015 * hip - lowered * 0.1
     pose[14] = -0.42 + recoil * 0.055
     for (let i = 0; i < 3; i++) {
       muzzle[i] = pose[i] * MUZZLE[0] + pose[4 + i] * MUZZLE[1] + pose[8 + i] * MUZZLE[2] + pose[12 + i]
@@ -1014,14 +1018,14 @@ export function createRenderer(canvas, vertices, count) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 
-  function draw({ camera, view, players, targets, slot, seconds }) {
+  function draw({ camera, view, players, targets, slot, seconds, aim }) {
     const step = Math.min(seconds, 0.1)
     const alive = slot >= 0 && view[10] > 0
     if (!alive || slot !== lastSlot) resetGun()
     lastSlot = slot
     time += step
     const shownFlash = flash
-    if (alive) moveGun(view, step)
+    if (alive) moveGun(view, step, aim)
     const figureCount = updateFigures(players, slot, step)
     const streakCount = updateStreaks(step)
     const targetCount = Math.min(targets.length >> 3, 10)

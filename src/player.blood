@@ -246,12 +246,15 @@ pub fn Player.step(mut p: Player, keys: u32, yaw: f32, pitch: f32) -> bool {
 }
 
 /// Writes the column-major view-projection matrix for WebGL clip space (16 floats).
-pub fn camera(eye: math.Vec3, yaw: f32, pitch: f32, aspect: f32, mut out: [f32]) {
+/// `zoom` is how much bigger than normal things look.
+pub fn camera(eye: math.Vec3, yaw: f32, pitch: f32, aspect: f32, zoom: f32, mut out: [f32]) {
     if out.len() < 16 { return }
     let dir = look_dir(wrap_yaw(finite(yaw)), clamp_pitch(finite(pitch)))
     let view_m = math.Mat4.look_to_rh(eye, dir, math.Vec3.Y)
     let shape: f32 = if std.f32.is_finite(aspect) && aspect > 0.0 { aspect } else { 1.0 }
-    let m = math.Mat4.perspective_rh_no(FOV_Y, shape, 0.05, 150.0).mul(view_m)
+    let closer: f32 = if std.f32.is_finite(zoom) && zoom > 1.0 { zoom } else { 1.0 }
+    let fov = 2.0 * std.f32.atan(std.f32.tan(FOV_Y / 2.0) / closer)
+    let m = math.Mat4.perspective_rh_no(fov, shape, 0.05, 150.0).mul(view_m)
     let cols = [m.x_axis, m.y_axis, m.z_axis, m.w_axis]
     for i in 0..4u64 {
         put_vec(mut out, i * 4, math.Vec3.new(cols[i].x, cols[i].y, cols[i].z))

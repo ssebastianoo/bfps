@@ -48,6 +48,7 @@ tailscale serve --tcp=80 off
 | **w a s d** | move |
 | **mouse** | look |
 | **click** | shoot, or hold |
+| **right click** | aim, hold. you see further, but cannot sprint |
 | **r** | reload |
 | **space** | jump |
 | **shift** | sprint |
@@ -84,6 +85,7 @@ on Windows and Linux, ctrl+w closes the tab. crouch with c.
 | `web/render.js` | WebGL 2 renderer and effects |
 | `web/hud.js` | health, bullets, scores, kill feed, chat and name tags |
 | `web/audio.js` | synthesized sounds |
+| `web/social.jpg` | the picture in link previews, made from `assets/social.png` |
 | `web/fonts/` | Anton, under the SIL Open Font License |
 
 ---

@@ -16,7 +16,12 @@ const KEYS = {
   KeyC: 128, ControlLeft: 128, ControlRight: 128,
 }
 const FIRE = 64
+const SPRINT = 32
 const RADIANS_PER_PIXEL = 0.0022
+const AIM_ZOOM = 1.7
+const AIM_SPEED = 18
+const ESC_MS = 150
+const IS_MAC = /Mac/.test(navigator.platform)
 const CHAT_KEYS = ['Enter', 'NumpadEnter', 'KeyT']
 const NAME_KEY = 'blood-fps-name'
 const RENEWED_KEY = 'blood-fps-renewed'
@@ -83,17 +88,23 @@ async function start() {
   let refused = false // the browser did not capture the mouse
   const held = new Set()
   let firing = false
+  let aiming = false
+  let aim = 0 // 0 from the hip to 1 down the sights
   let clicked = false // since the last update, so a click shorter than a frame still fires
   let chatting = false
+  let returning = false // from the chat, until the mouse is captured again
+  let returned = -Infinity // when it last was
   let health = 0
   let reloading = false
+  const zoom = () => 1 + (AIM_ZOOM - 1) * aim
   const isCaptured = () => document.pointerLockElement === canvas
   // The chat lets go of the mouse, but the game stays on screen.
-  const isPlaying = () => joined && (chatting || isCaptured())
+  const isPlaying = () => joined && (chatting || returning || isCaptured())
 
   function release() {
     held.clear()
     firing = false
+    aiming = false
     clicked = false
     if (isPlaying()) hud.showBoard(false)
   }
@@ -138,14 +149,21 @@ async function start() {
   // Browsers always free a captured mouse on Esc, which would open the menu. So the chat frees it first,
   // and may then take it back without a click.
   function openChat() {
+    returning = false
     showChat(true)
     document.exitPointerLock()
   }
 
-  async function closeChat() {
+  function closeChat() {
     showChat(false)
+    returning = true
+  }
+
+  // If the browser refuses, the game goes on and the next click or key tries again.
+  async function takeBack() {
+    if (!returning) return
     await capture()
-    refresh()
+    if (chatting) document.exitPointerLock()
   }
 
   async function join() {
@@ -194,6 +212,7 @@ async function start() {
   }
   session.onLeave = (message) => {
     joined = false
+    returning = false
     left = true
     showError(message)
     document.exitPointerLock()
@@ -219,18 +238,31 @@ async function start() {
 
   document.addEventListener('pointerlockchange', () => {
     if (isCaptured()) refused = false
-    if (!chatting) refresh()
+    // Back from the chat nothing changes on screen, and keys stay held.
+    if (isCaptured() && returning) {
+      returning = false
+      returned = performance.now()
+    } else if (!isCaptured() && !chatting && performance.now() - returned < 2 * ESC_MS) {
+      returning = true // still the Esc that closed the chat
+    } else if (!chatting) refresh()
   })
   document.addEventListener('mousemove', (event) => {
-    if (isCaptured()) session.look(event.movementX * RADIANS_PER_PIXEL, -event.movementY * RADIANS_PER_PIXEL)
+    if (!isCaptured()) return
+    // Slower by as much as things look bigger, so they pass the crosshair at the same speed.
+    const turn = RADIANS_PER_PIXEL / zoom()
+    session.look(event.movementX * turn, -event.movementY * turn)
   })
   document.addEventListener('mousedown', (event) => {
+    if (returning) takeBack()
     if (chatting) event.preventDefault() // keeps the focus in the input
+    else if (!isPlaying()) return
     // On macOS, Ctrl and a click can arrive as a right click.
-    else if (isPlaying() && (event.button === 0 || (event.button === 2 && event.ctrlKey))) firing = clicked = true
+    else if (event.button === 0 || (event.button === 2 && event.ctrlKey && IS_MAC)) firing = clicked = true
+    else if (event.button === 2) aiming = true
   })
   document.addEventListener('mouseup', (event) => {
-    if (event.button !== 1) firing = false
+    if (event.button === 0 || !event.buttons) firing = false
+    if (event.button === 2 || !event.buttons) aiming = false
   })
   document.addEventListener('contextmenu', (event) => {
     if (isPlaying()) event.preventDefault()
@@ -244,8 +276,9 @@ async function start() {
       const text = messageInput.value.trim()
       if (text) session.chat(text)
       closeChat()
+      takeBack()
     } else if (event.key === 'Escape') {
-      closeChat()
+      closeChat() // the mouse comes back after keyup
     } else if (!opening && !sending && event.key !== 'Tab') {
       return
     }
@@ -257,6 +290,14 @@ async function start() {
     if (event.metaKey || (!isPlaying() && event.target === nameInput)) return
     if (event.code === 'KeyM' && !event.repeat) hud.setMuted(audio.toggleMuted())
     if (!isPlaying()) return
+    if (returning && !event.repeat) {
+      if (event.code === 'Escape') {
+        returning = false
+        refresh()
+        return
+      }
+      if (!CHAT_KEYS.includes(event.code)) takeBack()
+    }
     if (CHAT_KEYS.includes(event.code)) {
       if (!event.repeat) openChat()
     } else if (event.code === 'Tab') hud.showBoard(true)
@@ -267,6 +308,8 @@ async function start() {
   document.addEventListener('keyup', (event) => {
     // macOS sends no keyup for keys released while Cmd is down.
     if (event.key === 'Meta') release()
+    // Chrome frees a captured mouse when Esc is let go, too, and only after the page got this event.
+    if (event.code === 'Escape' && returning) setTimeout(takeBack, ESC_MS)
     if (event.code === 'Tab' && isPlaying()) hud.showBoard(false)
     held.delete(event.code)
   })
@@ -279,6 +322,7 @@ async function start() {
   function update(seconds) {
     let keys = firing || clicked ? FIRE : 0
     for (const code of held) keys |= KEYS[code]
+    if (aiming) keys &= ~SPRINT
     clicked = false
     const frame = session.update(keys, seconds)
     const { view, players, targets, slot, events } = frame
@@ -291,8 +335,13 @@ async function start() {
     const reloads = view[10] === 1 && view[14] > 0
     if (reloads !== reloading && view[10] === 1) audio.reload(reloads)
     reloading = reloads
+    if (view[10] !== 1) aim = 0
+    else aim += ((aiming && !reloads ? 1 : 0) - aim) * (1 - Math.exp(-AIM_SPEED * seconds))
+    frame.aim = aim
+    frame.zoom = zoom()
+    hud.setAim(aim)
 
-    game.fps_camera(...view.subarray(0, 5), renderer.resize(), camera, 16)
+    game.fps_camera(...view.subarray(0, 5), renderer.resize(), frame.zoom, camera, 16)
     const matrix = floats(camera, 16).slice()
     for (const event of events) {
       renderer.onEvent(event, frame)
@@ -300,7 +349,7 @@ async function start() {
       audio.onEvent(event, frame)
     }
     hud.update(frame, matrix)
-    renderer.draw({ camera: matrix, view, players, targets, slot, seconds })
+    renderer.draw({ camera: matrix, view, players, targets, slot, seconds, aim })
   }
 
   let last = performance.now()

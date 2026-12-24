@@ -27,8 +27,10 @@ pub fn export_step(mut f: Player, keys: u32, yaw: f32, pitch: f32) -> u32 {
 }
 
 @export("fps_camera")
-pub fn export_camera(x: f32, y: f32, z: f32, yaw: f32, pitch: f32, aspect: f32, mut out: [f32]) {
-    camera(finite_vec(x, y, z), yaw, pitch, aspect, mut out)
+pub fn export_camera(
+    x: f32, y: f32, z: f32, yaw: f32, pitch: f32, aspect: f32, zoom: f32, mut out: [f32],
+) {
+    camera(finite_vec(x, y, z), yaw, pitch, aspect, zoom, mut out)
 }
 
 @export("fps_trace")

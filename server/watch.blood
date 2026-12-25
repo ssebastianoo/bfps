@@ -1,0 +1,146 @@
+/// Looks for aim no hand could make. Moving, shooting and reloading can't be cheated, because the server
+/// does them itself; what a changed page can still do is aim and click by program.
+///
+/// One lucky shot proves nothing, so every sign is a score that goes up when it shows and down when it doesn't.
+namespace server
+
+/// A turn of 20 degrees within a step, from almost standing still: a hand needs several steps to get that fast.
+const SNAP_TURN: f32 = 0.35
+const SNAP_START: f32 = 0.25
+/// With the fire key held, the gun may take this many steps to shoot after the turn.
+const SNAP_STEPS: u64 = 8
+const SNAP_LIMIT: f32 = 4.0
+const SNAP_RELIEF: f32 = 0.1
+
+/// Hits this close to the middle of the body and to the height of the hit before, in metres.
+const LOCK_SIDE: f32 = 0.03
+const LOCK_HEIGHT: f32 = 0.04
+/// Closer than this, hands are that exact too.
+const LOCK_RANGE: f32 = 8.0
+/// One degree. With less between two hits, both may be the same resting aim.
+const LOCK_TURN: f32 = 0.0175
+const LOCK_LIMIT: f32 = 15.0
+/// A program may aim with the newest frame or with the one before, whose eye is a step or two old.
+const LOCK_WAYS: u64 = 3
+
+/// Clicks that come as soon as the crosshair is on a player.
+const CLICK_LIMIT: f32 = 12.0
+/// A page with a low frame rate sends the turn and the click together, whoever made them.
+const CLICK_BATCH: u64 = 2
+/// Locks and clicks need two of three to look wrong, or the score never gets anywhere.
+const RELIEF: f32 = 2.0
+
+const TAU: f32 = 6.2831855
+
+/// The angle between two looks, near enough for small ones.
+pub fn turned(yaw: f32, pitch: f32, to_yaw: f32, to_pitch: f32) -> f32 {
+    let y = blood_fps.wrap_yaw(to_yaw - yaw)
+    let side = std.f32.min(y, TAU - y) * std.f32.cos(to_pitch)
+    let up = to_pitch - pitch
+    std.f32.sqrt(side * side + up * up)
+}
+
+@derive(Copy)
+struct Look {
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+}
+
+const NO_LOOK: Look = Look { eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0 }
+
+pub struct Watch {
+    /// After the last step, and the one before it.
+    last: Look
+    earlier: Look
+    /// Whether they have looked around since they spawned, which turns them without their doing.
+    settled: bool
+    /// Steps in which a hit still belongs to the last snap.
+    snapped: u64
+    /// Whether the fire key was down in the last step.
+    firing: bool
+    /// The look and height of the last hit that counted for `locks`.
+    hit: Look
+    hit_heights: [f32; 3]
+    pub snaps: f32
+    /// One for each of `LOCK_WAYS`.
+    pub locks: [f32; 3]
+    pub clicks: f32
+}
+
+pub fn Watch.new() -> Watch {
+    Watch {
+        last: NO_LOOK, earlier: NO_LOOK, settled: false, snapped: 0, firing: false, hit: NO_LOOK, hit_heights: [0.0; 3]
+        snaps: 0.0, locks: [0.0; 3], clicks: 0.0
+    }
+}
+
+fn judge(score: f32, wrong: bool, relief: f32) -> f32 {
+    if wrong { score + 1.0 } else { std.f32.max(score - relief, 0.0) }
+}
+
+/// Takes in one step: `p` is the player after it, `shot` what they fired in it.
+pub fn Watch.see(mut w: Watch, p: blood_fps.Player, step: Step, shot: Option<blood_fps.Shot>) {
+    let look = Look { eye: p.eye(), yaw: p.yaw, pitch: p.pitch }
+    let fire = step.keys & blood_fps.KEY_FIRE != 0
+    if w.settled && step.turn > SNAP_TURN && step.turn_before < step.turn * SNAP_START {
+        w.snapped = SNAP_STEPS
+    } else if w.snapped > 0 {
+        w.snapped -= 1
+    }
+    if shot is .Some(s) {
+        // Drops hang still and are easy: they say nothing.
+        if s.event.target < 0.0 && fire && !w.firing && step.batch <= CLICK_BATCH { w.see_click(s) }
+        if s.event.victim >= 0.0 {
+            w.snaps = judge(w.snaps, w.snapped > 0, SNAP_RELIEF)
+            w.snapped = 0
+            w.see_hit(look, s)
+        }
+    }
+    w.settled = p.is_alive() && (w.settled || std.f32.is_finite(step.yaw))
+    w.firing = fire
+    w.earlier = w.last
+    w.last = look
+}
+
+/// Whether the crosshair was on them two steps before already; people need time to notice.
+fn Watch.see_click(mut w: Watch, s: blood_fps.Shot) {
+    if s.event.victim < 0.0 {
+        w.clicks = judge(w.clicks, false, RELIEF)
+    } else if s.seen[2].life != 0 {
+        let dir = blood_fps.look_dir(w.earlier.yaw, w.earlier.pitch)
+        let was_on = blood_fps.body_at(s.seen[2].at, s.seen[2].crouch).ray(w.earlier.eye, dir) is .Some(_)
+        w.clicks = judge(w.clicks, !was_on, RELIEF)
+    }
+}
+
+/// Where on the body the crosshair was, for each way to have aimed it.
+fn Watch.see_hit(mut w: Watch, look: Look, s: blood_fps.Shot) {
+    if turned(w.hit.yaw, w.hit.pitch, look.yaw, look.pitch) < LOCK_TURN { return }
+    let dir = blood_fps.look_dir(look.yaw, look.pitch)
+    let flat = std.f32.sqrt(dir.x * dir.x + dir.z * dir.z)
+    if s.event.position.distance(look.eye) < LOCK_RANGE { return }
+    let eyes = [w.last.eye, w.last.eye, w.earlier.eye]
+    let bodies = [s.seen[0], s.seen[1], s.seen[1]]
+    for i in 0..LOCK_WAYS {
+        if bodies[i].life == 0 { continue }
+        let to = bodies[i].at.sub(eyes[i])
+        let distance = (to.x * dir.x + to.z * dir.z) / flat
+        let side = (to.x * dir.z - to.z * dir.x) / flat
+        let height = blood_fps.CROUCH_DROP * bodies[i].crouch + dir.y / flat * distance - to.y
+        let same = std.f32.abs(side) < LOCK_SIDE && std.f32.abs(height - w.hit_heights[i]) < LOCK_HEIGHT
+        w.locks[i] = judge(w.locks[i], same, RELIEF)
+        w.hit_heights[i] = height
+    }
+    w.hit = look
+}
+
+/// What gave them away, once there is enough of it.
+pub fn Watch.verdict(w: Watch) -> Option<str> {
+    if w.snaps >= SNAP_LIMIT { return .Some("snapping onto players") }
+    for score in w.locks {
+        if score >= LOCK_LIMIT { return .Some("aim locked onto players") }
+    }
+    if w.clicks >= CLICK_LIMIT { return .Some("shooting the moment a player is in the crosshair") }
+    .None
+}

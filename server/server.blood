@@ -16,6 +16,10 @@ const VERSION: i64 = 4
 /// The page compares this text, reloads itself and shows it when it can't.
 const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 
+/// Doesn't say what gave them away; the log does.
+const CHEATING: str = "removed: your aim looked automated"
+const BANNED: str = "you were removed for cheating: come back tomorrow"
+
 /// A slot of the match.
 pub struct Player {
     /// `None` while nobody plays here.
@@ -24,13 +28,14 @@ pub struct Player {
     /// Made up by the page; "" if it sent none.
     id: str
     pub input: Input
+    pub watch: Watch
     /// Chat messages they may send right now, as of the tick `chat_tick`.
     chats: f64
     chat_tick: u64
 }
 
 fn Player.nobody() -> Player {
-    Player { conn: .None, name: "", id: "", input: Input.new(), chats: CHAT_BURST, chat_tick: 0 }
+    Player { conn: .None, name: "", id: "", input: Input.new(), watch: Watch.new(), chats: CHAT_BURST, chat_tick: 0 }
 }
 
 pub struct Server {
@@ -43,6 +48,8 @@ pub struct Server {
     pub game: blood_fps.Match
     /// By slot.
     pub players: Vec<Player>
+    /// Oldest first.
+    pub bans: std.VecDeque<Ban>
 }
 
 pub fn Server.new(web: str, seed: u32, now: u64) -> Server {
@@ -53,6 +60,7 @@ pub fn Server.new(web: str, seed: u32, now: u64) -> Server {
         conns: [Conn.new() for i in 0..MAX_CONNS]
         game: blood_fps.Match.new(seed)
         players: [Player.nobody() for i in 0..blood_fps.MAX_PLAYERS]
+        bans: std.VecDeque.new()
     }
 }
 
@@ -123,6 +131,10 @@ fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio } {
     }
     if wanted.version != .Some(VERSION) {
         s.refuse(i, VERSION_MISMATCH)
+        return
+    }
+    if s.conns[i].visitor is .Some(ip) && s.is_banned(ip) {
+        s.refuse(i, BANNED)
         return
     }
     let name = clean(wanted.name, MAX_NAME)
@@ -204,7 +216,14 @@ pub fn Server.tick(mut s: Server) needs { std.sys.Stdio } {
         if s.players[slot].conn is .None { continue }
         for step in s.players[slot].input.tick(ticks % TICKS_PER_SECOND == 0) {
             let ago = (ticks.to_f64() - step.shown) / TICKS_PER_SECOND.to_f64()
-            s.game.input(slot, step.keys, step.yaw, step.pitch, ago.to_f32())
+            let shot = s.game.input(slot, step.keys, step.yaw, step.pitch, ago.to_f32())
+            s.players[slot].watch.see(s.game.players[slot], step, shot)
+        }
+        if s.players[slot].watch.verdict() is .Some(why) {
+            log("${s.players[slot].name} is removed for cheating: $why")
+            if s.players[slot].conn is .Some(i) && s.conns[i].visitor is .Some(ip) { s.ban(ip) }
+            s.kick(slot, CHEATING)
+            continue
         }
         if s.players[slot].input.silent > IDLE_TICKS { s.kick(slot, "you were away too long") }
     }
@@ -274,7 +293,7 @@ pub fn Server.received(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock,
 
 fn Server.handle(mut s: Server, i: u64, message: Message) needs { std.sys.Stdio } {
     let ok = if s.conns[i].slot is .Some(slot) {
-        if message.is_text { s.chat(slot, message.bytes) } else { s.players[slot].input.receive(message.bytes) }
+        if message.is_text { s.chat(slot, message.bytes) } else { s.players[slot].input.receive(message.bytes, s.game.ticks) }
     } else {
         if message.is_text { s.join(i, message.bytes) }
         message.is_text
@@ -289,7 +308,10 @@ fn Server.answer(mut s: Server, i: u64, request: Request, date: [u8]) needs { st
         } else if s.socket_count() >= MAX_SOCKETS {
             Response.text(503, "too many connections")
         } else {
-            if s.conns[i].upgrade(s.now, date, request.key) { return }
+            if s.conns[i].upgrade(s.now, date, request.key) {
+                s.conns[i].visitor = visitor(s.conns[i].peer, request.forwarded)
+                return
+            }
             Response.text(426, "this is a WebSocket")
         }
     } else if request.method != .Get && request.method != .Head {

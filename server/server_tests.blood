@@ -73,6 +73,19 @@ test "only pages from this server may connect" {
     assert !is_own_page("", "") && !is_own_page("null", "null")
 }
 
+test "the server listens only on this machine unless told otherwise" {
+    let cases: [(Vec<str>, str, u16); 6] = [
+        ([], "127.0.0.1", 8080), (["9000"], "127.0.0.1", 9000), (["--host"], "0.0.0.0", 8080)
+        (["--host", "9000"], "0.0.0.0", 9000), (["9000", "--host"], "0.0.0.0", 9000)
+        (["--host", "100.64.0.1", "9000"], "100.64.0.1", 9000)
+    ]
+    for (args, ip, port) in cases {
+        assert parse_args(args) is .Some(a) && a.ip().text() == ip && a.port() == port
+    }
+    let bad: [Vec<str>; 5] = [["x"], ["65536"], ["1", "2"], ["--host", "1.2.3"], ["--port", "80"]]
+    for args in bad { assert parse_args(args) is .None }
+}
+
 // Input
 
 /// A message with `n` steps holding `keys`.
@@ -89,9 +102,9 @@ fn steps(n: u64, keys: u16) -> std.bytes.Bytes {
 
 test "input messages have to be whole" {
     let p = Input.new()
-    for n in [0u64, 7, 8, 17, 19, 8 + 9 * 10, 5000] { assert !p.receive(std.bytes.Bytes.zeroed(n)) }
+    for n in [0u64, 7, 8, 17, 19, 8 + 9 * 10, 5000] { assert !p.receive(std.bytes.Bytes.zeroed(n), 13) }
     assert p.queue.len() == 0
-    assert p.receive(steps(8, 259)) && p.queue.len() == 8
+    assert p.receive(steps(8, 259), 13) && p.queue.len() == 8
     let run = p.tick(false)
     assert run.len() == 2 && run[0].keys == 259 && run[0].yaw == 1.5 && run[0].pitch == 0.25 && run[0].shown == 12.5
 }
@@ -100,7 +113,7 @@ test "steps run in real time however fast they come" {
     let p = Input.new()
     let ran: u64 = 0
     for tick in 0..600u64 {
-        for i in 0..4u64 { assert p.receive(steps(1, 1)) }
+        for i in 0..4u64 { assert p.receive(steps(1, 1), 13) }
         ran += p.tick(tick % 60 == 0).len()
     }
     assert ran <= 600 + BURST.to_u64()
@@ -111,7 +124,7 @@ test "steps run in real time however fast they come" {
 test "a late burst is made up for, and a lost player stands still" {
     let p = Input.new()
     for tick in 1..11u64 { assert p.tick(false).len() == 0 }
-    assert p.receive(steps(8, 1))
+    assert p.receive(steps(8, 1), 13)
     let ran: u64 = 0
     for tick in 1..11u64 { ran += p.tick(false).len() }
     assert ran == 8 && p.handled == 8
@@ -123,12 +136,199 @@ test "a late burst is made up for, and a lost player stands still" {
 
 test "a queue that is never needed gets shorter" {
     let p = Input.new()
-    p.receive(steps(5, 1))
+    p.receive(steps(5, 1), 13)
     for tick in 1..200u64 {
-        p.receive(steps(1, 1))
+        p.receive(steps(1, 1), 13)
         p.tick(tick % 60 == 0)
     }
     assert p.queue.len() < 5
+}
+
+test "nobody chooses the moment they shoot at" {
+    let p = Input.new()
+    assert !p.receive(steps(1, 1), 12)
+    assert p.receive(steps(1, 1), 13) && p.receive(steps(1, 1), 13)
+    for shown in [12.0f64, 14.5, std.f64.NAN, std.f64.INFINITY, -1.0] {
+        assert !p.receive(look_message(1, shown, 0.0, 0.0), 14)
+    }
+    assert p.queue.len() == 2
+}
+
+// Watching for cheats
+
+fn look_message(n: u64, shown: f64, yaw: f32, pitch: f32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(shown.to_bits())
+    for i in 0..n {
+        out.push_u16_le(0)
+        out.push_u32_le(yaw.to_bits())
+        out.push_u32_le(pitch.to_bits())
+    }
+    out
+}
+
+test "turns are measured per step, through gaps and long frames" {
+    let p = Input.new()
+    p.receive(look_message(1, 1.0, 6.2, 0.0), 9)
+    p.receive(look_message(1, 1.0, std.f32.NAN, std.f32.NAN), 9)
+    p.receive(look_message(2, 1.0, 0.3168147, 0.0), 9)
+    p.queue.pop_front()
+    assert p.queue.pop_front() is .Some(gap) && gap.turn == 0.0
+    for i in 0..2u64 {
+        assert p.queue.pop_front() is .Some(step) && (step.turn - 0.2).abs() < 0.001 && step.turn_before == 0.0
+    }
+    p.receive(look_message(6, 1.0, 3.0, 0.0), 9)
+    assert p.queue.pop_front() is .Some(long) && std.f32.is_nan(long.turn)
+}
+
+/// The shooter stands still at 0, 0. Somebody 12 m away at angle `at` is hit `side` metres beside their middle.
+fn aimed(at: f32, side: f32, height: f32) -> (blood_fps.Player, blood_fps.Shot) {
+    let p = blood_fps.Player {
+        yaw: blood_fps.wrap_yaw(at + std.f32.atan2(side, 12.0))
+        pitch: std.f32.atan2(height - blood_fps.EYE_HEIGHT, 12.0), health: 100.0, active: 1.0
+        ..blood_fps.NO_PLAYER
+    }
+    let ahead = blood_fps.look_dir(at, 0.0)
+    let body = blood_fps.Body { at: math.Vec3.new(ahead.x * 12.0, 0.0, ahead.z * 12.0), crouch: 0.0, life: 1 }
+    let event = blood_fps.Event { kind: blood_fps.EVENT_WOUND, shooter: 0.0, victim: 1.0, position: body.at, ..blood_fps.NO_EVENT }
+    (p, blood_fps.Shot { event, seen: [body; 3] })
+}
+
+fn calm(keys: u32) -> Step { Step { keys, yaw: 0.0, pitch: 0.0, shown: 0.0, batch: 1, turn: 0.0, turn_before: 0.0 } }
+
+test "a locked aim is noticed, a steady hand is not" {
+    let bot = Watch.new()
+    let hand = Watch.new()
+    let near_by = Watch.new()
+    for i in 0..60u64 {
+        let at = 0.1 * i.to_f32()
+        let (p, shot) = aimed(at, 0.005, 1.5)
+        bot.see(p, calm(blood_fps.KEY_FIRE), .Some(shot))
+        // Every second hit is dead centre: better than anybody.
+        let off: f32 = if i % 2 == 0 { 0.0 } else { 0.08 }
+        let (q, good) = aimed(at, off, 1.5)
+        hand.see(q, calm(blood_fps.KEY_FIRE), .Some(good))
+        // Never turning, both of them just stand there.
+        let (r, still) = aimed(0.0, 0.0, 1.5)
+        near_by.see(r, calm(blood_fps.KEY_FIRE), .Some(still))
+        if i == 10 { assert bot.verdict() is .None }
+    }
+    assert bot.verdict() == .Some("aim locked onto players")
+    assert hand.verdict() is .None && near_by.verdict() is .None
+}
+
+test "snaps are noticed, but not those of a respawn, a flick or a slow frame" {
+    let snap = Step { turn: 0.6, turn_before: 0.01, ..calm(blood_fps.KEY_FIRE) }
+    let flick = Step { turn: 0.6, turn_before: 0.3, ..snap }
+    let slow = Step { turn: std.f32.NAN, ..snap }
+    let (p, shot) = aimed(0.0, 0.1, 1.2)
+    let w = Watch.new()
+    w.see(p, snap, .Some(shot.clone()))
+    assert w.snaps == 0.0
+    for s in [flick, slow] {
+        for i in 0..50u64 { w.see(p, s, .Some(shot.clone())) }
+        assert w.snaps == 0.0
+    }
+    // Held fire hits a few steps after the turn; much later has nothing to do with it.
+    for wait in [20u64, 5] {
+        for i in 0..4u64 {
+            assert w.verdict() is .None
+            w.see(p, snap, .None)
+            for n in 0..wait { w.see(p, calm(blood_fps.KEY_FIRE), .None) }
+            w.see(p, calm(blood_fps.KEY_FIRE), .Some(shot.clone()))
+        }
+    }
+    assert w.verdict() == .Some("snapping onto players")
+}
+
+test "clicks right as the crosshair arrives are noticed, held fire and misses are not" {
+    let (off, _) = aimed(0.5, 0.0, 1.2)
+    let (on, shot) = aimed(0.0, 0.1, 1.2)
+    let bot = Watch.new()
+    let held = Watch.new()
+    let hand = Watch.new()
+    for i in 0..40u64 {
+        for w in 0..3u64 {
+            bot.see(off, calm(0), .None)
+            held.see(off, calm(blood_fps.KEY_FIRE), .None)
+            hand.see(if i % 2 == 0 { off } else { on }, calm(0), .None)
+        }
+        bot.see(on, calm(blood_fps.KEY_FIRE), .Some(shot.clone()))
+        held.see(on, calm(blood_fps.KEY_FIRE), .Some(shot.clone()))
+        hand.see(on, calm(blood_fps.KEY_FIRE), .Some(shot.clone()))
+    }
+    assert bot.verdict() == .Some("shooting the moment a player is in the crosshair")
+    assert held.clicks == 0.0 && hand.verdict() is .None
+}
+
+test "a cheater is removed and told, the others play on" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        let a = connect(mut s)
+        say(mut s, a, "{\"version\":$VERSION,\"name\":\"bot\"}")
+        let b = connect(mut s)
+        say(mut s, b, "{\"version\":$VERSION,\"name\":\"seba\"}")
+        heard(mut s, a)
+        s.players[0].watch.snaps = SNAP_LIMIT
+        s.tick()
+        assert heard(mut s, a) == "closed: $CHEATING"
+        assert s.players[0].conn is .None && s.game.players[0].active == 0.0 && s.players[1].conn == .Some(b)
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("bot is removed for cheating: snapping onto players\n")
+    }
+}
+
+// Bans
+
+fn ip(text: str) -> Option<std.sys.IpAddr> { try { .Some(std.sys.IpAddr.parse(text)?) } catch { std.Malformed { .. } => .None } }
+
+test "visitors are told apart by the right address" {
+    let local = ip("127.0.0.1")
+    assert visitor(local, "203.0.113.7") == ip("203.0.113.7")
+    assert visitor(ip("100.64.0.9"), "") == ip("100.64.0.9")
+    assert visitor(local, "2001:db8:1:2:3:4:5:6") == ip("2001:db8:1:2::")
+    // Unknown, or a proxy: banning these could hit everybody.
+    assert visitor(local, "") is .None && visitor(.None, "203.0.113.7") is .None
+    assert visitor(ip("172.17.0.1"), "203.0.113.7") is .None
+    for text in ["127.0.0.1", "::1", "::ffff:203.0.113.7", "x", "1.2.3.4, 5.6.7.8"] { assert visitor(local, text) is .None }
+}
+
+/// Joins through a proxy on this machine and returns the connection.
+fn join_from(mut s: Server, address: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let i = s.find_room()
+    s.open(i)
+    s.conns[i].peer = ip("127.0.0.1")
+    let forwarded = if address.is_empty() { "" } else { "CF-Connecting-IP: $address\r\n" }
+    s.conns[i].inbox.push_str(HANDSHAKE.replace("Host: a:1\r\n", "Host: a:1\r\n$forwarded"))
+    s.received(i)
+    s.conns[i].outbox.clear()
+    http.ws_encode_frame_into(mut s.conns[i].inbox, true, 1, "{\"version\":$VERSION,\"name\":\"x\"}", .Some(MASK))
+    s.received(i)
+    i
+}
+
+test "a cheater's address is banned for a day, and nobody else's" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let s = Server.new("/web", 1, 0)
+        let a = join_from(mut s, "203.0.113.7")
+        assert s.conns[a].slot == .Some(0)
+        s.players[0].watch.snaps = SNAP_LIMIT
+        s.tick()
+        let again = join_from(mut s, "203.0.113.7")
+        assert s.conns[again].slot is .None && heard(mut s, again) == "closed: $BANNED"
+        let other = join_from(mut s, "203.0.113.8")
+        assert s.conns[other].slot == .Some(0)
+        // Without an address they are only removed.
+        s.players[0].watch.snaps = SNAP_LIMIT
+        s.conns[other].visitor = .None
+        s.tick()
+        assert s.bans.len() == 1
+        s.now = BAN_TIME
+        let later = join_from(mut s, "203.0.113.7")
+        assert s.conns[later].slot is .Some(_) && s.bans.is_empty()
+        // Many bans push out the oldest.
+        for n in 0..MAX_BANS + 5 { s.ban(.V4(std.sys.Ipv4Addr.from_bits(n.to_u32()))) }
+        assert s.bans.len() == MAX_BANS && !s.is_banned(.V4(std.sys.Ipv4Addr.from_bits(4)))
+    }
 }
 
 // Snapshots

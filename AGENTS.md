@@ -6,7 +6,7 @@ A multiplayer browser shooter. The game and its server are written in [Blood](ht
 
 ```sh
 ./build.sh      # web/game.wasm and build/server
-./serve.sh      # builds, then runs the server on 127.0.0.1:8080 (or the port in $1)
+./serve.sh      # builds, then runs the server on 127.0.0.1:8080 (or the port given); --host opens it to others
 blood check
 blood test      # game and server
 blood lint
@@ -21,6 +21,8 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 - `src/` is compiled twice: natively into the server and to WebAssembly for the page. The server decides everything; the page predicts its own player with `fps_step` and corrects itself from snapshots.
 - **Movement must be bit-identical in both builds.** Prediction and server share `Player.step`; keep a single code path, with a fixed step of 1/60 s. After changing it, compare the two builds.
 - Shots are checked against where the others were on the shooter's screen: the server keeps a short history and rewinds. Anything that changes the body's size or place has to be in that history.
+- `server/watch.blood` judges aim from what the server saw itself, and removes players. It must never take a good player for a bot: when unsure, count nothing. After changing it or the input timing, play it against real aim, not only the tests.
+- `server/bans.blood` bans by address. Never ban an address that may be a proxy: that would be everybody.
 - One server thread owns the match and all sockets. Nothing in it may block, and a slow client may only fill its own outbox.
 
 ## Things that must change together
@@ -42,7 +44,7 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 
 - Clients are hostile. Validate and limit everything they send, and never log chat.
 - Names and chat reach the page only through `textContent`.
-- Keep the server on 127.0.0.1 and the check that `Origin` matches `Host`. A proxy in front does the sharing.
+- Without `--host` the server stays on 127.0.0.1. Always keep the check that `Origin` matches `Host`.
 - The page is also served over plain http: no APIs that need a secure context.
 - Views into WebAssembly memory go stale when it grows: make a new one each time.
 - Add tests in `src/game_tests.blood` or `server/server_tests.blood` for new rules.

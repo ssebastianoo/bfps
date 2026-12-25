@@ -4,6 +4,8 @@ namespace server
 const INPUT_HEADER: u64 = 8
 const STEP_BYTES: u64 = 10
 const MAX_MESSAGE_STEPS: u64 = 8
+/// With this many steps the page may have cut a longer frame, and nobody knows how long a turn took.
+const CUT_STEPS: u64 = 6
 /// Steps a player can be behind and still catch up; anything older is skipped.
 pub const BURST: i64 = 15
 /// With more steps than this waiting, two run per tick.
@@ -16,10 +18,18 @@ pub struct Step {
     pub pitch: f32
     /// The tick the others were shown at.
     pub shown: f64
+    /// How many steps came in the same message: one frame of the page.
+    pub batch: u64
+    /// How far the look turned per step, and how far just before that. NaN if unknown.
+    pub turn: f32
+    pub turn_before: f32
 }
 
 /// No keys, and the look stays.
-pub const NEUTRAL: Step = Step { keys: 0, yaw: std.f32.NAN, pitch: std.f32.NAN, shown: 0.0 }
+pub const NEUTRAL: Step = Step {
+    keys: 0, yaw: std.f32.NAN, pitch: std.f32.NAN, shown: 0.0
+    batch: 1, turn: std.f32.NAN, turn_before: std.f32.NAN
+}
 
 pub struct Input {
     pub queue: std.VecDeque<Step>
@@ -31,26 +41,46 @@ pub struct Input {
     /// Ticks since there last was a step, and since the last message.
     idle: i64
     pub silent: u64
+    /// The last step that came, whether it ran or not, with the look it left.
+    last: Step
 }
 
 pub fn Input.new() -> Input {
-    Input { queue: std.VecDeque.new(), handled: 0, credit: BURST, spare: BURST, idle: 0, silent: 0 }
+    Input { queue: std.VecDeque.new(), handled: 0, credit: BURST, spare: BURST, idle: 0, silent: 0, last: Step { yaw: 0.0, pitch: 0.0, ..NEUTRAL } }
 }
 
-/// Queues the steps of one message; false if it is malformed.
-pub fn Input.receive(mut p: Input, bytes: [u8]) -> bool {
+/// Queues the steps of one message that came at `tick`; false if it is malformed.
+pub fn Input.receive(mut p: Input, bytes: [u8], tick: u64) -> bool {
     if bytes.len() < INPUT_HEADER + STEP_BYTES || (bytes.len() - INPUT_HEADER) % STEP_BYTES != 0 { return false }
     let steps = (bytes.len() - INPUT_HEADER) / STEP_BYTES
     if steps > MAX_MESSAGE_STEPS { return false }
     let shown = std.f64.from_bits(std.bytes.load_u64_le(bytes, 0))
+    // Pages never go back in time or ahead of the server: that would be choosing the best moment to hit.
+    if !(shown >= p.last.shown && shown <= tick.to_f64()) { return false }
     for i in 0..steps {
         let at = INPUT_HEADER + i * STEP_BYTES
-        p.queue.push_back(Step {
+        let step = Step {
             keys: std.bytes.load_u16_le(bytes, at).to_u32()
             yaw: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 2))
             pitch: std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 6))
             shown
-        })
+            batch: steps
+            turn: p.last.turn
+            turn_before: p.last.turn_before
+        }
+        // The game keeps the look of a step without one, so a gap must not hide a turn.
+        let keeps = !std.f32.is_finite(step.yaw) || !std.f32.is_finite(step.pitch)
+        let yaw = if keeps { p.last.yaw } else { blood_fps.wrap_yaw(step.yaw) }
+        let pitch = if keeps { p.last.pitch } else { blood_fps.clamp_pitch(step.pitch) }
+        let turn = turned(p.last.yaw, p.last.pitch, yaw, pitch)
+        // The page looks around once per frame, so the first step has the whole turn.
+        if i == 0 { turn = if steps < CUT_STEPS { turn / steps.to_f32() } else { std.f32.NAN } }
+        if i == 0 || turn != 0.0 {
+            step.turn = turn
+            step.turn_before = p.last.turn
+        }
+        p.queue.push_back(step)
+        p.last = Step { yaw, pitch, ..step }
     }
     while p.queue.len().to_i64() > BURST {
         p.queue.pop_front()

@@ -1,0 +1,58 @@
+/// Keeps removed cheaters out by their address. Bans live in memory: a restart lifts them all.
+namespace server
+
+const BAN_TIME: u64 = 24 * 3600 * SECOND
+/// When there are more, the oldest makes room.
+const MAX_BANS: u64 = 1000
+
+@derive(Copy)
+pub struct Ban {
+    ip: std.sys.IpAddr
+    until: u64
+}
+
+fn is_loopback(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => v4.octets()[0] == 127,
+        .V6(v6) => v6 == std.sys.Ipv6Addr.LOCALHOST,
+    }
+}
+
+/// Who is at the other end; `None` if that can't be told, and then nobody can be banned.
+/// `forwarded` is what Cloudflare says in CF-Connecting-IP. Only a proxy on this machine is believed. Another
+/// one that sends it is still a proxy, and banning its own address would ban everybody behind it.
+pub fn visitor(peer: Option<std.sys.IpAddr>, forwarded: str) -> Option<std.sys.IpAddr> {
+    let .Some(near) = peer else { return .None }
+    let ip = near
+    if !forwarded.is_empty() {
+        if !is_loopback(near) { return .None }
+        ip = try { std.sys.IpAddr.parse(forwarded)? } catch { std.Malformed { .. } => return .None }
+    }
+    if is_loopback(ip) { return .None }
+    match ip {
+        .V4(_) => .Some(ip),
+        .V6(v6) => {
+            // One customer gets at least a whole /64 and can pick any address in it.
+            let bytes = v6.octets()
+            for i in 8..16u64 { bytes[i] = 0 }
+            let net = std.sys.Ipv6Addr.from_octets(bytes)
+            // Such as an IPv4 address in IPv6 form: that /64 is all of them.
+            if net == std.sys.Ipv6Addr.UNSPECIFIED { .None } else { .Some(.V6(net)) }
+        },
+    }
+}
+
+fn Server.ban(mut s: Server, ip: std.sys.IpAddr) {
+    if s.is_banned(ip) { return }
+    if s.bans.len() >= MAX_BANS { s.bans.pop_front() }
+    s.bans.push_back(Ban { ip, until: s.now + BAN_TIME })
+}
+
+fn Server.is_banned(mut s: Server, ip: std.sys.IpAddr) -> bool {
+    // They all last equally long, so the oldest ends first.
+    while s.bans.front() is .Some(oldest) && oldest.until <= s.now { s.bans.pop_front() }
+    for i in 0..s.bans.len() {
+        if s.bans.get(i) is .Some(ban) && ban.ip == ip { return true }
+    }
+    false
+}

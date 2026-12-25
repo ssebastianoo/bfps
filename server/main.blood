@@ -1,4 +1,5 @@
-/// The native game server. `server [port]` listens on 127.0.0.1, port 8080 unless told otherwise.
+/// The native game server. `server [port] [--host [address]]` listens on 127.0.0.1, port 8080 unless told
+/// otherwise. `--host` alone listens on every address of this machine.
 ///
 /// One thread does everything: it owns the match, waits for the sockets until the next tick is due, and
 /// never blocks on one. A client that doesn't read only fills its own outbox.
@@ -25,33 +26,58 @@ fn parse_port(text: str) -> Option<u16> {
     if n <= 65535 { .Some(n.to_u16()) } else { .None }
 }
 
+/// Where to listen; `None` if the arguments make no sense.
+fn parse_args(args: Vec<str>) -> Option<std.sys.SocketAddr> {
+    let host = "127.0.0.1"
+    let port: Option<u16> = .None
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--host" {
+            host = "0.0.0.0"
+            if i + 1 < args.len() && args[i + 1].contains(".") {
+                i += 1
+                host = args[i].clone()
+            }
+        } else {
+            if port is .Some(_) { return .None }
+            let .Some(n) = parse_port(args[i]) else { return .None }
+            port = .Some(n)
+        }
+        i += 1
+    }
+    try { .Some(std.sys.SocketAddr.parse_ip(host, port ?? 8080)?) } catch { std.Malformed { .. } => .None }
+}
+
 /// The program is <project>/build/server, wherever it was started from.
 fn find_web() -> str needs { std.sys.Host } fails { std.sys.IoError, std.NotFound } {
     let program = std.sys.Fs.resolve(std.sys.Process.self_path()?)?
     std.sys.Fs.resolve("${std.path.parent(program)?}/../web")?
 }
 
-pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals } {
-    let .Some(port) = parse_port(std.sys.Env.arg(0) ?? "8080") else {
-        std.sys.Stdio.eprintln("usage: server [port]")
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals, std.os.Libc } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
+    let .Some(address) = parse_args(args) else {
+        std.sys.Stdio.eprintln("usage: server [port] [--host [address]]")
         return 2
     }
     let web = try { find_web()? } catch { _ => {
         std.sys.Stdio.eprintln("can't find web/ beside the folder this program is in")
         return 1
     } }
-    try { serve(web, port)? } catch { e => {
+    try { serve(web, address)? } catch { e => {
         let in_use = e.kind == .Other(std.os.EADDRINUSE)
-        let taken = "port $port is already in use: is the server running already?"
+        let taken = "port ${address.port()} is already in use: is the server running already?"
         std.sys.Stdio.eprintln(if in_use { taken } else { "$e" })
         return 1
     } }
     0
 }
 
-fn serve(web: str, port: u16) needs { std.sys.Host, std.sys.Signals } fails { std.sys.IoError } {
-    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
-    let bound = std.sys.Net.local_port(listener) ?? port
+fn serve(web: str, address: std.sys.SocketAddr)
+    needs { std.sys.Host, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(address, std.sys.ListenOptions {})?
+    let bound = std.sys.Net.local_port(listener) ?? address.port()
     std.sys.Net.set_nonblocking(listener, true) ?? ()
     let raw = std.os.into_raw(move listener)
     defer close(raw)
@@ -65,7 +91,10 @@ fn serve(web: str, port: u16) needs { std.sys.Host, std.sys.Signals } fails { st
     }
     std.sys.Poll.register(mut net.poll, raw, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
     let signals = std.sys.Signals.open([.Int, .Term])?
-    log("blood-fps on http://localhost:$bound")
+    let ip = address.ip().text()
+    let everywhere = if ip == "0.0.0.0" { ", and on every address of this machine" } else { "" }
+    let name = if ip == "0.0.0.0" || ip == "127.0.0.1" { "localhost" } else { ip }
+    log("blood-fps on http://$name:$bound$everywhere")
     let result = try run(mut s, mut net, signals)
     std.sys.Signals.close(move signals) ?? ()
     result?
@@ -73,7 +102,7 @@ fn serve(web: str, port: u16) needs { std.sys.Host, std.sys.Signals } fails { st
 
 /// Runs the match until a signal ends it.
 fn run(mut s: Server, mut net: Net, signals: std.sys.SignalWatcher)
-    needs { std.sys.Host, std.sys.Signals } fails { std.sys.IoError } {
+    needs { std.sys.Host, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let next = s.now
     loop {
         s.now = std.sys.Clock.now()
@@ -97,7 +126,8 @@ fn run(mut s: Server, mut net: Net, signals: std.sys.SignalWatcher)
 }
 
 /// Sends what is waiting, then handles whatever arrives within `timeout`.
-fn Net.exchange(mut net: Net, mut s: Server, timeout: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+fn Net.exchange(mut net: Net, mut s: Server, timeout: u64)
+    needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError } {
     for i in 0..net.fds.len() {
         if !s.conns[i].outbox.is_empty() { net.flush(mut s, i) }
     }
@@ -114,7 +144,7 @@ fn Net.exchange(mut net: Net, mut s: Server, timeout: u64) needs { std.sys.Host 
     }
 }
 
-fn Net.accept(mut net: Net, mut s: Server) needs { std.sys.Host } {
+fn Net.accept(mut net: Net, mut s: Server) needs { std.sys.Host, std.os.Libc } {
     loop {
         let listener = std.os.from_raw(net.listener)
         let accepted: Option<i32> = try { .Some(std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?)) } catch {
@@ -127,10 +157,21 @@ fn Net.accept(mut net: Net, mut s: Server) needs { std.sys.Host } {
         net.fds[i] = fd
         net.interests[i] = std.sys.Interest.of(.Readable)
         s.open(i)
+        s.conns[i].peer = peer_of(fd)
         try { std.sys.Poll.register(mut net.poll, fd, std.sys.Token { raw: i }, net.interests[i])? } catch {
             std.sys.IoError { .. } => net.hang_up(mut s, i),
         }
     }
+}
+
+/// `None` for IPv6, where only proxies on this machine are expected.
+fn peer_of(raw: i32) -> Option<std.sys.IpAddr> needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let peer: Option<std.sys.IpAddr> = try {
+        .Some(.V4(std.sys.Ipv4Addr.from_bits(std.os.peer_addr(fd)?)))
+    } catch { std.os.Errno { .. } => .None }
+    let _ = std.os.into_raw(move fd)
+    peer
 }
 
 fn Net.read(mut net: Net, mut s: Server, i: u64) needs { std.sys.Host } {

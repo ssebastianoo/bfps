@@ -120,19 +120,27 @@ pub fn Match.leave(mut m: Match, slot: u64) {
     m.lives[slot] = 0
 }
 
-/// One step for one player. `rewind` is how long ago the world they aimed at was, in seconds.
-pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, rewind: f32) {
-    if slot >= MAX_PLAYERS { return }
-    if m.players[slot].step(keys, yaw, pitch) { m.shoot(slot, rewind) }
+/// A shot and whom it hit, for judging the aim.
+pub struct Shot {
+    pub event: Event
+    /// The victim as the shooter saw them, one step before that, and two. Nothing if no player was hit.
+    pub seen: [Body; 3]
 }
 
-fn Match.shoot(mut m: Match, slot: u64, rewind: f32) {
+/// One step for one player; returns the shot if they fired. `rewind` is how long ago the world they aimed at was, in seconds.
+pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, rewind: f32) -> Option<Shot> {
+    if slot >= MAX_PLAYERS { return .None }
+    if m.players[slot].step(keys, yaw, pitch) { .Some(m.shoot(slot, rewind)) } else { .None }
+}
+
+fn Match.shoot(mut m: Match, slot: u64, rewind: f32) -> Shot {
     let bodies = [NO_BODY; 60]
     let ago = std.f32.clamp(finite(rewind) * STEPS_PER_SECOND, 0.0, MAX_REWIND_STEPS)
     for i in 0..BODY_COUNT { bodies[i] = m.body_ago(i, ago) }
     let p = m.players[slot]
     let dir = look_dir(p.yaw, p.pitch)
     let shot = trace(p.eye(), dir, slot, bodies)
+    let seen = [NO_BODY; 3]
     if shot.kind == EVENT_HIT {
         shot.kind = m.damage_target(shot.target.to_u64())
         if shot.kind == EVENT_BURST {
@@ -140,9 +148,11 @@ fn Match.shoot(mut m: Match, slot: u64, rewind: f32) {
         }
     } else if shot.kind == EVENT_WOUND {
         let victim = shot.victim.to_u64()
+        for i in 0..3u64 { seen[i] = m.body_ago(victim, ago + i.to_f32()) }
         shot.kind = m.damage_player(slot, victim, shot_damage(shot, p.eye(), dir, bodies[victim]))
     }
     m.emit(shot)
+    Shot { event: shot, seen }
 }
 
 fn Match.body_now(m: Match, i: u64) -> Body {

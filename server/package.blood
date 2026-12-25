@@ -4,6 +4,8 @@
 Package {
     name: "server"
     entry: "server.main"
+    // Blood's own network functions don't tell who connected.
+    ffi: .Some { value: Ffi { symbols: ["getpeername"] } }
     deps: [
         Dep { name: "blood_fps", source: .Path { path: ".." } }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

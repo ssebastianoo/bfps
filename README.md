@@ -15,11 +15,20 @@ you need the Blood toolchain, plus LLVM and LLD for WebAssembly (`brew install l
 blood test      # game and server tests
 ```
 
-already built? `build/server [port]` runs the server alone.
+already built? `build/server [port] [--host [address]]` runs the server alone.
 
 ## bring friends
 
-the server only listens on this machine. share it with your [Tailscale](https://tailscale.com) network:
+the server only listens on this machine. `--host` lets others in:
+
+```sh
+./serve.sh --host                  # on every network this machine is in
+./serve.sh --host 100.x.y.z        # on this address only, such as your Tailscale IP
+```
+
+they open `http://<that address>:8080`.
+
+or leave the server as it is and share it with your [Tailscale](https://tailscale.com) network:
 
 ```sh
 tailscale serve --bg --tcp=80 tcp://127.0.0.1:8080
@@ -31,6 +40,18 @@ they open `http://<this machine's Tailscale IP>`. `tailscale ip -4` shows it. to
 tailscale serve --tcp=80 off
 ```
 
+### on the internet
+
+put Cloudflare and a proxy such as Caddy in front, with the proxy on the same machine as the server:
+
+```
+bfps.example {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes on. let only Cloudflare reach the proxy, through a tunnel or [authenticated origin pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/): anybody else could write any address in it. without the header, cheaters are removed but can come back. restarting the server lifts all bans.
+
 ## rules
 
 - **aim high.** you have 100 health. a hit takes 35 from the head, 20 from the body and 5 from the legs.
@@ -40,6 +61,7 @@ tailscale serve --tcp=80 off
 - **three seconds** after dying you are back, away from the others.
 - **blocks stop shots.** crouching makes you smaller, and slow.
 - **the menu does not pause.** you can still be shot.
+- **aim yourself.** the server removes players whose aim looks automated, and keeps their address out for a day.
 
 ## controls
 
@@ -99,6 +121,8 @@ this needs https, or localhost.
 | `server/server.blood` | joining, chat, and what everybody is told |
 | `server/conn.blood` | HTTP and WebSocket connections |
 | `server/input.blood` | input queue and speed limit |
+| `server/watch.blood` | spotting aimbots and triggerbots |
+| `server/bans.blood` | keeping them out by address |
 | `server/snapshot.blood` | the binary snapshots |
 | `server/text.blood` | cleaning names and chat |
 | `server/files.blood` | files and the origin check |

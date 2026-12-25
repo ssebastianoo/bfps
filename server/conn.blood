@@ -36,6 +36,10 @@ pub struct Conn {
     pub stage: Stage
     pub inbox: std.bytes.Bytes
     pub outbox: std.bytes.Bytes
+    /// The other end of the socket, which may be a proxy.
+    pub peer: Option<std.sys.IpAddr>
+    /// Who it really is, once it is a WebSocket.
+    pub visitor: Option<std.sys.IpAddr>
     /// When to hang up, or for a socket that has not joined yet, to refuse it.
     pub deadline: u64
     /// The player's slot once they joined.
@@ -53,6 +57,8 @@ pub fn Conn.new() -> Conn {
         stage: .Unused
         inbox: std.bytes.Bytes.new()
         outbox: std.bytes.Bytes.new()
+        peer: .None
+        visitor: .None
         deadline: NEVER
         slot: .None
         message: std.bytes.Bytes.new()
@@ -165,6 +171,8 @@ pub struct Request {
     pub key: str
     pub origin: str
     pub host: str
+    /// The visitor's address if this came through Cloudflare, or "".
+    pub forwarded: str
 }
 
 /// The header's value; "" if it isn't there.
@@ -195,6 +203,7 @@ pub fn Conn.next_request(mut c: Conn, now: u64, date: [u8]) -> Option<Request> {
                 key: if is_handshake { header(rx, head, "sec-websocket-key") } else { "" }
                 origin: header(rx, head, "origin")
                 host: header(rx, head, "host")
+                forwarded: header(rx, head, "cf-connecting-ip")
             }
             c.inbox.consume(end)
             .Some(request)

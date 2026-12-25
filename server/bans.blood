@@ -5,9 +5,10 @@ const BAN_TIME: u64 = 24 * 3600 * SECOND
 /// When there are more, the oldest makes room.
 const MAX_BANS: u64 = 1000
 
-@derive(Copy)
 pub struct Ban {
     ip: std.sys.IpAddr
+    /// What they were called, to lift the ban by.
+    name: str
     until: u64
 }
 
@@ -42,10 +43,9 @@ pub fn visitor(peer: Option<std.sys.IpAddr>, forwarded: str) -> Option<std.sys.I
     }
 }
 
-fn Server.ban(mut s: Server, ip: std.sys.IpAddr) {
-    if s.is_banned(ip) { return }
+fn Server.ban(mut s: Server, ip: std.sys.IpAddr, name: str) {
     if s.bans.len() >= MAX_BANS { s.bans.pop_front() }
-    s.bans.push_back(Ban { ip, until: s.now + BAN_TIME })
+    s.bans.push_back(Ban { ip, name: name.clone(), until: s.now + BAN_TIME })
 }
 
 fn Server.is_banned(mut s: Server, ip: std.sys.IpAddr) -> bool {
@@ -55,4 +55,34 @@ fn Server.is_banned(mut s: Server, ip: std.sys.IpAddr) -> bool {
         if s.bans.get(i) is .Some(ban) && ban.ip == ip { return true }
     }
     false
+}
+
+/// Lifts every ban of the addresses that had a player of this name removed, and returns how many bans that were.
+fn Server.unban(mut s: Server, name: str) -> u64 {
+    let ips: Vec<std.sys.IpAddr> = []
+    for i in 0..s.bans.len() {
+        if s.bans.get(i) is .Some(ban) && ban.name.lower() == name.lower() { ips.push(ban.ip) }
+    }
+    let before = s.bans.len()
+    for i in 0..before {
+        if s.bans.pop_front() is .Some(ban) && !ips.contains(ban.ip) { s.bans.push_back(move ban) }
+    }
+    before - s.bans.len()
+}
+
+/// Does what unban.sh asks for: it leaves a name in build/unban and waits for build/unbanned.
+pub fn Server.check_unban(mut s: Server) needs { std.sys.Fs, std.sys.Stdio } {
+    let build = "${s.web}/../build"
+    let asked = try { std.sys.Fs.read_text("$build/unban")? } catch {
+        // Usually there is none.
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => "",
+    }
+    let name = clean(asked, MAX_NAME)
+    let answer = if s.unban(name) > 0 { "$name is not banned any more" } else { "nobody called $name is banned" }
+    log(answer)
+    try {
+        std.sys.Fs.remove("$build/unban")?
+        std.sys.Fs.write("$build/unbanned", std.bytes.of_str("$answer\n"))?
+    } catch { e => log("can't answer unban.sh: $e") }
 }

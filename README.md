@@ -50,7 +50,7 @@ bfps.example {
 }
 ```
 
-bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes on. let only Cloudflare reach the proxy, through a tunnel or [authenticated origin pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/): anybody else could write any address in it. without the header, cheaters are removed but can come back. restarting the server lifts all bans.
+bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes on. let only Cloudflare reach the proxy, through a tunnel or [authenticated origin pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/): anybody else could write any address in it. without the header, cheaters are removed but can come back. `./unban.sh name` lets one back in, by the name in the server's log; restarting the server lifts all bans.
 
 ## rules
 

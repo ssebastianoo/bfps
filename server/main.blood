@@ -109,6 +109,7 @@ fn run(mut s: Server, mut net: Net, signals: std.sys.SignalWatcher)
         if s.now > next + MAX_BEHIND { next = s.now }
         if next <= s.now {
             if std.sys.Signals.try_recv(signals)? is .Some(_) { break }
+            if s.game.ticks % TICKS_PER_SECOND == 0 { s.check_unban() }
             for i in 0..net.fds.len() {
                 if net.fds[i] >= 0 && s.is_over(i) { net.hang_up(mut s, i) }
             }

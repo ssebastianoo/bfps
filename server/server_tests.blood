@@ -326,8 +326,34 @@ test "a cheater's address is banned for a day, and nobody else's" {
         let later = join_from(mut s, "203.0.113.7")
         assert s.conns[later].slot is .Some(_) && s.bans.is_empty()
         // Many bans push out the oldest.
-        for n in 0..MAX_BANS + 5 { s.ban(.V4(std.sys.Ipv4Addr.from_bits(n.to_u32()))) }
+        for n in 0..MAX_BANS + 5 { s.ban(.V4(std.sys.Ipv4Addr.from_bits(n.to_u32())), "x") }
         assert s.bans.len() == MAX_BANS && !s.is_banned(.V4(std.sys.Ipv4Addr.from_bits(4)))
+    }
+}
+
+test "a ban is lifted by name, and only that one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/web")?
+        std.sys.Fs.make_dir_all("/build")?
+        let s = Server.new("/web", 1, 0)
+        let .Some(a) = ip("203.0.113.7") else { return }
+        let .Some(b) = ip("203.0.113.8") else { return }
+        s.ban(a, "Matty")
+        s.ban(b, "bob")
+        s.ban(a, "other tab")
+        s.check_unban()
+        assert s.bans.len() == 3
+        std.sys.Fs.write("/build/unban", b"nobody\n")?
+        s.check_unban()
+        assert s.bans.len() == 3 && std.sys.Fs.read_text("/build/unbanned")? == "nobody called nobody is banned\n"
+        std.sys.Fs.write("/build/unban", b"matty")?
+        s.check_unban()
+        assert !s.is_banned(a) && s.is_banned(b) && s.bans.len() == 1
+        assert std.sys.Fs.read_text("/build/unbanned")? == "matty is not banned any more\n"
+        // Done once, not again every second.
+        s.ban(a, "matty")
+        s.check_unban()
+        assert s.is_banned(a)
     }
 }
 

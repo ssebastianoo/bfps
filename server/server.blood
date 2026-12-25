@@ -221,7 +221,7 @@ pub fn Server.tick(mut s: Server) needs { std.sys.Stdio } {
         }
         if s.players[slot].watch.verdict() is .Some(why) {
             log("${s.players[slot].name} is removed for cheating: $why")
-            if s.players[slot].conn is .Some(i) && s.conns[i].visitor is .Some(ip) { s.ban(ip) }
+            if s.players[slot].conn is .Some(i) && s.conns[i].visitor is .Some(ip) { s.ban(ip, s.players[slot].name) }
             s.kick(slot, CHEATING)
             continue
         }

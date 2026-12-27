@@ -107,11 +107,11 @@ test "blocks slide" {
 }
 
 test "the boundary stops the player and slides" {
-    let p = player_at(58.0, 0.0, 50.0)
+    let p = player_at(118.0, 0.0, 110.0)
     run(mut p, KEY_RIGHT, 200)
-    assert near(p.pos.x, 60.0 - PLAYER_RADIUS)
+    assert near(p.pos.x, 120.0 - PLAYER_RADIUS)
     run(mut p, KEY_RIGHT | KEY_FORWARD, 30)
-    assert near(p.pos.x, 60.0 - PLAYER_RADIUS) && p.pos.z < 49.0
+    assert near(p.pos.x, 120.0 - PLAYER_RADIUS) && p.pos.z < 109.0
 }
 
 test "a jump leaves the ground and lands" {
@@ -166,18 +166,20 @@ test "the look is wrapped, clamped and ignores bad numbers" {
     }
 }
 
-test "any input keeps the player out of blocks and inside the boundary" (seed: u64, mut random: std.Tape) {
+test "any input keeps the player out of blocks and inside the boundary" (seed: u64) {
+    // Not a std.Tape: that needs the VM, which is too slow for this many blocks.
+    let random = seed.to_u32()
     // Start above a random block, or in a corner, and wander.
-    let n = random.pick(BLOCK_COUNT + 1)
-    let p = player_at(59.0, 0.0, 59.0)
+    let n = between(mut random, 0.0, BLOCK_COUNT.to_f32() + 1.0).to_u64()
+    let p = player_at(119.0, 0.0, 119.0)
     if n < BLOCK_COUNT {
         let b = BLOCKS[n]
         p = player_at((b.min[0] + b.max[0]) / 2.0, 7.5, (b.min[2] + b.max[2]) / 2.0)
     }
     for i in 0..60u64 {
-        p.yaw = random.pick(700).to_f32() / 100.0
-        let keys = random.pick(256).to_u32()
-        for k in 0..random.pick(40) {
+        p.yaw = between(mut random, 0.0, 7.0)
+        let keys = between(mut random, 0.0, 256.0).to_u32()
+        for k in 0..between(mut random, 0.0, 40.0).to_u64() {
             run(mut p, keys, 1)
             assert !is_stuck(p)
         }
@@ -696,7 +698,7 @@ fn assert_placed(m: Match, i: u64) {
         t.age = k.to_f32() / 10.0
         let c = t.centre()
         assert c.y >= 1.2 && c.y <= 3.5
-        assert c.x * c.x + c.z * c.z <= 45.1 * 45.1
+        assert c.x * c.x + c.z * c.z <= (SPAWN_REACH + 0.1) * (SPAWN_REACH + 0.1)
         for p in m.players { assert !p.is_alive() || c.distance(p.pos) >= PLAYER_GAP }
         for b in BLOCKS {
             let lo = math.Vec3.new(b.min[0], b.min[1], b.min[2])

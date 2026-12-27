@@ -14,7 +14,7 @@ const BOB_SPEED: f32 = 1.4
 const TARGET_LOW: f32 = 1.2
 const TARGET_HIGH: f32 = 3.5
 /// Targets and players appear within this distance of the centre.
-pub const SPAWN_REACH: f32 = 45.0
+pub const SPAWN_REACH: f32 = 90.0
 const PLAYER_GAP: f32 = 6.0
 const TARGET_GAP: f32 = 4.0
 const BLOCK_GAP: f32 = 0.2

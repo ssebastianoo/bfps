@@ -15,7 +15,7 @@
 // The server refuses and kicks by closing with a readable reason.
 
 /** Has to be the one in server/server.blood. Raise both whenever an old page would no longer work. */
-export const VERSION = 4
+export const VERSION = 5
 /** The server's reason for refusing another version. */
 export const VERSION_MISMATCH = 'version mismatch: hard-reload the page'
 export const PLAYERS = 50
@@ -31,7 +31,7 @@ export const STEP_BYTES = 10
 export const TICKS_PER_SECOND = 60
 // Numbers are multiplied by these on the wire.
 export const SCALE = {
-  metres: 300, speed: 8, yaw: 65535 / (2 * Math.PI), pitch: 20000, flash: 255, crouch: 255,
+  metres: 250, speed: 8, yaw: 65535 / (2 * Math.PI), pitch: 20000, flash: 255, crouch: 255,
   radius: 100, age: 100, normal: 127,
 }
 

@@ -1,16 +1,20 @@
 // Short synthesized sounds, one set per game event.
 
-import { PLAYER_FLOATS } from './net.js'
-import { TRACK_Z, TRAIN_LENGTH } from './render.js'
+import { onTrack, PLAYER_FLOATS } from './net.js'
+import { TRACK_X, TRACK_Z, TRAIN_LENGTH } from './render.js'
 
 const VOLUME = 0.5
 const HORN_AT = -105 // where the front of the train is when it blows: about 3 s before the arena
+const HORN_PAUSE = 10 // seconds
 const SNIPER = 19 // in a player record: more than 0 while holding a sniper
+const PLANE = 21 // more than 0 in the plane
 
 export function createAudio() {
   let context, master, noise
   let rumble // of the train, always running, mostly silent
+  let drone // of the plane, the same way
   let lastTrain = NaN
+  let lastHorn = -Infinity // blown for its button
   let muted = false
   let volume = 1 // of VOLUME, from the settings
   // Sounds made while the browser holds the context back would all play at once later.
@@ -45,6 +49,20 @@ export function createAudio() {
     source.connect(filter).connect(gain).connect(panner).connect(master)
     source.start()
     return { gain: gain.gain, pan: panner.pan }
+  }
+
+  function createDrone() {
+    const engine = context.createOscillator()
+    engine.type = 'sawtooth'
+    const filter = context.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.value = 420
+    const gain = context.createGain()
+    gain.gain.value = 0
+    const panner = context.createStereoPanner()
+    engine.connect(filter).connect(gain).connect(panner).connect(master)
+    engine.start()
+    return { pitch: engine.frequency, gain: gain.gain, pan: panner.pan }
   }
 
   function horn(output) {
@@ -157,6 +175,15 @@ export function createAudio() {
       const victim = event[9]
       if (kind === 5) tone(placed(x, z, view), 'sine', 220, 330, 0.05, 0.35, 0.12)
       if (kind === 8 && victim === slot) tone(master, 'sine', 220, 330, 0.08, 0.35, 0.12)
+      if (kind === 12) {
+        if (victim === slot) tone(master, 'triangle', 900, 1300, 0.2, 0.06)
+        // The first hit, but not after every reload.
+        if (event[7] === 0 && context.currentTime > lastHorn + HORN_PAUSE) {
+          lastHorn = context.currentTime
+          horn(placed(x, z, view))
+        }
+        return
+      }
       if (kind === 10) {
         // A bolt worked: only for me, who took it.
         if (victim === slot) {
@@ -166,7 +193,7 @@ export function createAudio() {
         }
         return
       }
-      // The train's work.
+      // The train's work, or a plane crash.
       if (kind === 7 && shooter < 0) {
         if (victim === slot) die()
         else burst(placed(x, z, view))
@@ -190,19 +217,38 @@ export function createAudio() {
       else if (kind === 4 || kind === 7) burst(placed(x, z, view))
     },
     // Every frame: the train rumbles from its nearest point, and blows its horn before it comes.
-    train({ train, view, aboard }) {
+    train({ train: where, view, aboard }) {
+      const { turned, front: train } = onTrack(where)
       const came = lastTrain < HORN_AT && train >= HORN_AT && train < HORN_AT + 30
       lastTrain = train
       if (!isRunning()) return
       rumble ??= createRumble()
-      const x = Math.max(train - TRAIN_LENGTH, Math.min(train, view[0]))
-      const [dx, dz] = [x - view[0], TRACK_Z - view[2]]
+      const near = Math.max(train - TRAIN_LENGTH, Math.min(train, view[turned ? 2 : 0]))
+      const [dx, dz] = turned ? [TRACK_X - view[0], near - view[2]] : [near - view[0], TRACK_Z - view[2]]
       const distance = Math.hypot(dx, dz)
       const loud = distance < 150 ? (aboard ? 0.35 : 1) / (1 + (distance / 12) ** 2) : 0
       rumble.gain.setTargetAtTime(loud, context.currentTime, 0.05)
       rumble.pan.setTargetAtTime(distance < 150 ? 0.8 * (dx * Math.cos(view[3]) - dz * Math.sin(view[3])) / Math.max(distance, 3) : 0, context.currentTime, 0.05)
       // From the edge of the arena, or nobody would hear it.
-      if (came) horn(placed(Math.max(-60, Math.min(view[0], -20)), TRACK_Z, view))
+      const edge = Math.max(-60, Math.min(view[turned ? 2 : 0], -20))
+      if (came) horn(turned ? placed(TRACK_X, edge, view) : placed(edge, TRACK_Z, view))
+    },
+    // Every frame: the engine of whoever flies the plane, higher the faster it goes.
+    plane({ players, view, slot }) {
+      if (!isRunning()) return
+      drone ??= createDrone()
+      let [loud, pan] = [0, 0]
+      for (let at = 0; at < players.length; at += PLAYER_FLOATS) {
+        if (!(players[at + PLANE] > 0 && players[at + 10] > 0)) continue
+        const [dx, dz] = [players[at] - view[0], players[at + 2] - view[2]]
+        const distance = Math.hypot(dx, players[at + 1] - view[1], dz)
+        const own = at === slot * PLAYER_FLOATS
+        loud = own ? 0.12 : 0.4 / (1 + (distance / 15) ** 2)
+        pan = own ? 0 : 0.8 * (dx * Math.cos(view[3]) - dz * Math.sin(view[3])) / Math.max(distance, 3)
+        drone.pitch.setTargetAtTime(55 + 3 * Math.hypot(...players.subarray(at + 3, at + 6)), context.currentTime, 0.1)
+      }
+      drone.gain.setTargetAtTime(loud, context.currentTime, 0.08)
+      drone.pan.setTargetAtTime(pan, context.currentTime, 0.05)
     },
     heal() {
       if (isRunning()) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)

@@ -1,7 +1,7 @@
-// The minimap: the blocks, the track and its train, drops and snipers around me from above, turned so that ahead is up. Nobody else is on it, on purpose.
+// The minimap: the blocks, the tracks and their train, drops and snipers around me from above, turned so that ahead is up. Nobody else is on it, on purpose.
 
-import { TARGETS, TARGET_FLOATS } from './net.js'
-import { TRACK_Z, TRAIN_LENGTH } from './render.js'
+import { onTrack, TARGETS, TARGET_FLOATS } from './net.js'
+import { TRACK_X, TRACK_Z, TRAIN_LENGTH } from './render.js'
 
 /** Has to be BOUNDS in src/arena.blood. */
 const HALF = 84
@@ -30,6 +30,8 @@ function drawArena(vertices, vertexCount) {
     ctx.beginPath()
     ctx.moveTo(-HALF, TRACK_Z + side)
     ctx.lineTo(HALF, TRACK_Z + side)
+    ctx.moveTo(TRACK_X + side, -HALF)
+    ctx.lineTo(TRACK_X + side, HALF)
     ctx.stroke()
   }
   for (let first = 6; first + BLOCK_VERTICES <= vertexCount; first += BLOCK_VERTICES) {
@@ -68,10 +70,12 @@ export function createMinimap(canvas, vertices, vertexCount) {
     ctx.translate(-view[0], -view[2])
     ctx.imageSmoothingEnabled = true
     ctx.drawImage(arena, -HALF, -HALF, 2 * HALF, 2 * HALF)
-    const [rear, front] = [train - TRAIN_LENGTH, train].map((x) => Math.max(-HALF, Math.min(HALF, x)))
+    const track = onTrack(train)
+    const [rear, front] = [track.front - TRAIN_LENGTH, track.front].map((x) => Math.max(-HALF, Math.min(HALF, x)))
     if (front > rear) {
       ctx.fillStyle = '#fff'
-      ctx.fillRect(rear, TRACK_Z - 1.4, front - rear, 2.8)
+      if (track.turned) ctx.fillRect(TRACK_X - 1.4, rear, 2.8, front - rear)
+      else ctx.fillRect(rear, TRACK_Z - 1.4, front - rear, 2.8)
     }
     // Drops are not players: they can be shown.
     ctx.fillStyle = '#dc1f3a'

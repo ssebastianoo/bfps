@@ -59,7 +59,7 @@ pub fn Match.place_pickup(mut m: Match, i: u64) -> bool {
 fn Player.reaches(p: Player, at: math.Vec3) -> bool {
     let flat = math.Vec3.new(p.pos.x - at.x, 0.0, p.pos.z - at.z)
     let top = p.pos.y + PLAYER_HEIGHT - CROUCH_DROP * p.crouch
-    p.is_alive() && !p.has_sniper() && flat.length() <= PICKUP_REACH
+    p.is_alive() && !p.has_sniper() && !p.is_flying() && flat.length() <= PICKUP_REACH
         && p.pos.y <= at.y + PICKUP_HEIGHT && top >= at.y
 }
 

@@ -10,17 +10,17 @@ pub struct Block {
 
 /// Where the player can be: above the ground and inside the invisible boundary.
 pub const BOUNDS: Block = Block { min: [-84.0, 0.0, -84.0], max: [84.0, 100.0, 84.0] }
-pub const GROUND_HALF: f32 = 260.0
-pub const BLOCK_COUNT: u64 = 402
+pub const GROUND_HALF: f32 = 400.0
+pub const BLOCK_COUNT: u64 = 409
 
 /// Blocks may touch but never overlap, so no two visible faces share a plane and flicker.
 /// A jump climbs about 0.89 m: crates and platforms are in steps of 0.7 m. Edges up to STEP_HEIGHT are walked, like stairs.
-pub const BLOCKS: [Block; 402] = [
+pub const BLOCKS: [Block; 409] = [
     // Low walls.
     Block { min: [-10.0, 0.0, 3.0], max: [-5.0, 1.1, 3.6] },
     Block { min: [5.0, 0.0, 3.0], max: [10.0, 1.1, 3.6] },
     Block { min: [-4.0, 0.0, -14.5], max: [4.0, 0.7, -13.5] },
-    Block { min: [-20.3, 0.0, 7.0], max: [-19.7, 1.1, 14.0] },
+    Block { min: [-21.3, 0.0, 7.0], max: [-20.7, 1.1, 14.0] },
     Block { min: [21.7, 0.0, 7.0], max: [22.3, 1.1, 14.0] },
     Block { min: [-14.0, 0.0, -38.0], max: [-7.0, 1.1, -37.4] },
     // Pillars.
@@ -31,8 +31,8 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [4.0, 0.0, -34.0], max: [5.6, 6.0, -32.4] },
     Block { min: [-7.0, 0.0, 34.0], max: [-5.6, 5.0, 35.4] },
     // Stacked crates.
-    Block { min: [-20.0, 0.0, -25.0], max: [-17.0, 0.7, -22.0] },
-    Block { min: [-19.4, 0.7, -24.6], max: [-17.8, 1.4, -23.0] },
+    Block { min: [-15.2, 0.0, -25.0], max: [-12.2, 0.7, -22.0] },
+    Block { min: [-14.6, 0.7, -24.6], max: [-13.0, 1.4, -23.0] },
     Block { min: [8.0, 0.0, 24.0], max: [11.0, 0.7, 27.0] },
     Block { min: [9.0, 0.7, 24.6], max: [10.6, 1.4, 26.2] },
     // Two steps up to a platform.
@@ -220,7 +220,7 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [-49.0, 0.0, 21.0], max: [-43.0, 2.6, 21.6] },
     Block { min: [39.9, 0.0, -2.5], max: [40.5, 2.6, 7.5] },
     Block { min: [40.0, 0.0, 32.5], max: [48.0, 2.6, 33.1] },
-    Block { min: [-18.6, 0.0, -59.5], max: [-18.0, 2.6, -51.5] },
+    Block { min: [-15.3, 0.0, -59.5], max: [-14.7, 2.6, -51.5] },
     Block { min: [-4.1, 0.0, -29.5], max: [-3.5, 2.6, -23.5] },
     Block { min: [39.5, 0.0, 60.0], max: [40.1, 2.6, 70.0] },
     Block { min: [-21.6, 0.0, -13.5], max: [-21.0, 2.6, -3.5] },
@@ -298,7 +298,7 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [56.1, 0.0, 37.0], max: [58.5, 2.5, 43.0] },
     Block { min: [6.5, 0.0, 39.0], max: [8.9, 2.5, 45.0] },
     Block { min: [80.0, 0.0, -37.0], max: [82.4, 2.5, -31.0] },
-    Block { min: [-20.9, 0.0, 38.0], max: [-18.5, 2.5, 44.0] },
+    Block { min: [-23.1, 0.0, 38.0], max: [-20.7, 2.5, 44.0] },
     Block { min: [-34.0, 0.0, 36.0], max: [-31.6, 2.5, 42.0] },
     // Crates, with a tall one beside them.
     Block { min: [-29.5, 0.0, -53.0], max: [-26.5, 0.7, -50.0] },
@@ -345,7 +345,7 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [37.6, 0.0, 22.0], max: [39.2, 1.9, 23.6] },
     // Pillars.
     Block { min: [-79.0, 0.0, -62.6], max: [-77.4, 7.0, -61.0] },
-    Block { min: [-19.0, 0.0, -71.6], max: [-17.4, 5.0, -70.0] },
+    Block { min: [-15.2, 0.0, -71.6], max: [-13.6, 5.0, -70.0] },
     Block { min: [45.5, 0.0, -39.1], max: [47.1, 5.0, -37.5] },
     Block { min: [-72.1, 0.0, 38.5], max: [-70.5, 6.0, 40.1] },
     Block { min: [-31.5, 0.0, 52.0], max: [-29.9, 7.0, 53.6] },
@@ -420,10 +420,10 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [69.5, 0.0, -66.5], max: [71.5, 1.4, -63.5] },
     Block { min: [64.5, 0.0, -68.0], max: [69.5, 2.1, -63.0] },
     Block { min: [64.5, 2.1, -68.0], max: [65.1, 3.2, -63.0] },
-    Block { min: [-21.0, 0.0, 71.0], max: [-18.0, 0.7, 73.0] },
-    Block { min: [-21.0, 0.0, 73.0], max: [-18.0, 1.4, 75.0] },
-    Block { min: [-22.5, 0.0, 75.0], max: [-17.5, 2.1, 80.0] },
-    Block { min: [-22.5, 2.1, 79.4], max: [-17.5, 3.2, 80.0] },
+    Block { min: [-24.4, 0.0, 71.0], max: [-21.4, 0.7, 73.0] },
+    Block { min: [-24.4, 0.0, 73.0], max: [-21.4, 1.4, 75.0] },
+    Block { min: [-25.9, 0.0, 75.0], max: [-20.9, 2.1, 80.0] },
+    Block { min: [-25.9, 2.1, 79.4], max: [-20.9, 3.2, 80.0] },
     Block { min: [78.5, 0.0, -3.0], max: [80.5, 0.7, 0.0] },
     Block { min: [76.5, 0.0, -3.0], max: [78.5, 1.4, 0.0] },
     Block { min: [71.5, 0.0, -4.5], max: [76.5, 2.1, 0.5] },
@@ -444,6 +444,14 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [19.0, 0.0, 59.0], max: [22.0, 1.4, 61.0] },
     Block { min: [17.5, 0.0, 61.0], max: [22.5, 2.1, 66.0] },
     Block { min: [17.5, 2.1, 65.4], max: [22.5, 3.2, 66.0] },
+    // Low walls beside the tracks, or those would be open from edge to edge.
+    Block { min: [-62.0, 0.0, 14.6], max: [-57.0, 1.1, 15.2] },
+    Block { min: [38.0, 0.0, 14.6], max: [43.0, 1.1, 15.2] },
+    Block { min: [58.0, 0.0, 20.8], max: [63.0, 1.1, 21.4] },
+    Block { min: [-21.4, 0.0, -48.0], max: [-20.8, 1.1, -43.0] },
+    Block { min: [-15.2, 0.0, 28.0], max: [-14.6, 1.1, 33.0] },
+    Block { min: [-21.4, 0.0, 60.0], max: [-20.8, 1.1, 65.0] },
+    Block { min: [-15.2, 0.0, -36.0], max: [-14.6, 1.1, -31.0] },
 ]
 
 /// Whether the insides of two boxes overlap; touching does not count.
@@ -503,6 +511,9 @@ pub fn ray_world(from: math.Vec3, dir: math.Vec3, range: f32) -> Option<Hit> {
     for b in BLOCKS {
         if b.ray(from, dir) is .Some(hit) && hit.distance < best.distance { best = hit }
     }
+    for b in HANGAR {
+        if b.ray(from, dir) is .Some(hit) && hit.distance < best.distance { best = hit }
+    }
     if best.normal == math.Vec3.ZERO { .None } else { .Some(best) }
 }
 
@@ -512,13 +523,16 @@ pub fn is_clear(a: math.Vec3, b: math.Vec3, train: f32) -> bool {
     for block in BLOCKS {
         if block.ray(a, b.sub(a)) is .Some(hit) && hit.distance < 1.0 { return false }
     }
+    for block in HANGAR {
+        if block.ray(a, b.sub(a)) is .Some(hit) && hit.distance < 1.0 { return false }
+    }
     true
 }
 
 /// Position (3), outward normal (3), a UV in metres (2) and the face's size in metres (2).
 pub const VERTEX_FLOATS: u64 = 10
-/// Six faces per block, plus the ground, at six vertices each.
-pub const ARENA_VERTICES: u64 = (BLOCK_COUNT * 6 + 1) * 6
+/// Six faces per block of the arena and the hangar, plus the ground, at six vertices each.
+pub const ARENA_VERTICES: u64 = ((BLOCK_COUNT + HANGAR_COUNT) * 6 + 1) * 6
 
 /// Writes two triangles covering `origin`, `origin + u`, `origin + u + v`, `origin + v`.
 /// Wound counter-clockwise when seen from the side `u x v` points to.
@@ -566,5 +580,6 @@ pub fn arena_mesh(mut out: [f32]) -> u32 {
     let right = math.Vec3.new(2.0 * g, 0.0, 0.0)
     put_quad(mut out, 0, math.Vec3.new(-g, 0.0, g), right, math.Vec3.new(0.0, 0.0, -2.0 * g))
     for i in 0..BLOCK_COUNT { put_block(mut out, 1 + i * 6, BLOCKS[i]) }
+    for i in 0..HANGAR_COUNT { put_block(mut out, 1 + (BLOCK_COUNT + i) * 6, HANGAR[i]) }
     ARENA_VERTICES.to_u32()
 }

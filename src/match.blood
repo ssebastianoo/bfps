@@ -6,6 +6,8 @@ pub const BURST_HEALTH: f32 = 30.0
 /// Health for a kill.
 pub const KILL_HEALTH: f32 = 10.0
 pub const PLAYER_RESPAWN_SECONDS: f32 = 3.0
+/// Shots pass through whoever spawned less than this many ticks ago: 2 s.
+pub const SPAWN_SAFE_TICKS: u64 = 120
 /// A spawn at least this far from every living player is as good as any.
 const SPAWN_FAR: f32 = 30.0
 const SPAWN_GAP: f32 = 0.2
@@ -23,9 +25,14 @@ pub struct Match {
     pub players: [Player; 50]
     pub targets: [Target; 10]
     pub pickups: [Pickup; 4]
+    /// Seconds until the plane is in the hangar; 0 while it is.
+    pub plane_in: f32
+    pub rush: Rush
     /// Which life each body is on; 0 while dead or unused.
     pub lives: [u32; 60]
     pub last_life: u32
+    /// The last tick in which each player's spawn protection holds.
+    pub safe_until: [u64; 50]
     /// A ring of past ticks, `BODY_COUNT` bodies each.
     pub history: [Body; 1500]
     pub ticks: u64
@@ -40,8 +47,11 @@ pub fn Match.new(seed: u32) -> Match {
         players: [NO_PLAYER; 50]
         targets: [NO_TARGET; 10]
         pickups: [NO_PICKUP; 4]
+        plane_in: 0.0
+        rush: NO_RUSH
         lives: [0; 60]
         last_life: 0
+        safe_until: [0; 50]
         history: [NO_BODY; 1500]
         ticks: 0
         events: [NO_EVENT; 128]
@@ -110,6 +120,7 @@ fn Match.spawn(mut m: Match, slot: u64) {
         ..NO_PLAYER
     }
     m.lives[slot] = m.new_life()
+    m.safe_until[slot] = m.ticks + SPAWN_SAFE_TICKS
     m.emit(Event { kind: EVENT_SPAWN, position: at, victim: slot.to_f32(), ..NO_EVENT })
 }
 
@@ -139,14 +150,18 @@ pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, sho
     let now = m.ticks.to_f64()
     let seen = if std.f64.is_finite(shown) { std.f64.clamp(shown, now - MAX_REWIND_STEPS, now) } else { now }
     // The page predicts with the same tick, so this must stay exact.
-    let fired = m.players[slot].step(keys, yaw, pitch, train_front(seen))
+    let fired = m.players[slot].step(keys, yaw, pitch, m.rush.front(seen))
     m.run_over(slot)
+    m.board(slot, keys)
     if fired && m.players[slot].is_alive() { .Some(m.shoot(slot, (now - seen).to_f32())) } else { .None }
 }
 
 fn Match.shoot(mut m: Match, slot: u64, ago: f32) -> Shot {
     let bodies = [NO_BODY; 60]
-    for i in 0..BODY_COUNT { bodies[i] = m.body_ago(i, ago) }
+    for i in 0..BODY_COUNT {
+        // By the clock of now, not of what the shooter saw: the protected get their whole time.
+        if i >= MAX_PLAYERS || m.ticks > m.safe_until[i] { bodies[i] = m.body_ago(i, ago) }
+    }
     let p = m.players[slot]
     let dir = look_dir(p.yaw, p.pitch)
     let shot = trace(p.eye(), dir, weapon_range(p.sniper), slot, bodies, m.train_ago(ago))
@@ -162,6 +177,7 @@ fn Match.shoot(mut m: Match, slot: u64, ago: f32) -> Shot {
         shot.kind = m.damage_player(slot, victim, shot_damage(shot, p.eye(), dir, bodies[victim], p.has_sniper()))
     }
     m.emit(shot)
+    m.hit_button(slot, shot, dir, m.train_ago(ago))
     Shot { event: shot, seen }
 }
 
@@ -170,10 +186,10 @@ fn Match.shoot(mut m: Match, slot: u64, ago: f32) -> Shot {
 pub fn Match.body_now(m: Match, i: u64) -> Body {
     if i < MAX_PLAYERS {
         let at = m.players[i].pos
-        if m.players[i].is_aboard() { at.x += m.train_ago(0.0) - m.players[i].train }
-        return Body { at, crouch: m.players[i].crouch, life: m.lives[i] }
+        if m.players[i].is_aboard() { at = carried(at, m.players[i].train, m.train_ago(0.0)) }
+        return Body { at, crouch: m.players[i].crouch, life: m.lives[i], flying: m.players[i].is_flying() }
     }
-    Body { at: m.targets[i - MAX_PLAYERS].centre(), crouch: 0.0, life: m.lives[i] }
+    Body { at: m.targets[i - MAX_PLAYERS].centre(), crouch: 0.0, life: m.lives[i], flying: false }
 }
 
 /// Where body `i` was `ago` steps back; nothing if its current life had not begun.
@@ -187,6 +203,7 @@ fn Match.body_ago(m: Match, i: u64, ago: f32) -> Body {
         at: newer.at.lerp(older.at, part)
         crouch: std.f32.lerp(newer.crouch, older.crouch, part)
         life: older.life
+        flying: newer.flying
     }
 }
 
@@ -224,6 +241,7 @@ pub fn Match.die(mut m: Match, victim: u64) {
     m.players[victim].health = 0.0
     m.players[victim].vel = math.Vec3.ZERO
     m.players[victim].sniper = 0.0
+    m.players[victim].plane = 0.0
     m.players[victim].respawn_in = PLAYER_RESPAWN_SECONDS
     m.players[victim].deaths += 1.0
     m.lives[victim] = 0
@@ -233,6 +251,7 @@ pub fn Match.die(mut m: Match, victim: u64) {
 pub fn Match.tick(mut m: Match) {
     for i in 0..TARGET_COUNT { m.tick_target(i) }
     for i in 0..PICKUP_COUNT { m.tick_pickup(i) }
+    m.tick_plane()
     for i in 0..MAX_PLAYERS {
         if m.players[i].active != 0.0 {
             m.players[i].flash = std.f32.max(m.players[i].flash - STEP_SECONDS / FLASH_SECONDS, 0.0)

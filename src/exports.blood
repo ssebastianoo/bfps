@@ -70,6 +70,8 @@ pub fn export_train_parts(mut out: [f32]) {
     }
 }
 
-/// Where the front of the train is at a server tick.
+/// Where the front of the train is at a server tick, with the four numbers of its `Rush`.
 @export("fps_train")
-pub fn export_train(tick: f64) -> f32 { train_front(tick) }
+pub fn export_train(tick: f64, from: u32, until: u32, last: u32, lead: u32) -> f32 {
+    Rush { from, until, last, lead }.front(tick)
+}

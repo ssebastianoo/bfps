@@ -3,7 +3,7 @@
 // Names and messages come from other players, so they only ever go through textContent.
 
 import { PLAYERS, PLAYER_FLOATS } from './net.js'
-import { BOLT_CLOSED, boltJolt } from './render.js'
+import { BOLT_CLOSED, boltJolt, isAtPlatform } from './render.js'
 
 const HIT = { size: 1, width: 2.5, duration: 160 }
 const KILL = { size: 1.5, width: 4, duration: 380 }
@@ -19,7 +19,9 @@ const BOARD_COLUMNS = 3
 const BOARD_ROWS = 17 // per column, before another one starts
 const BOARD_COLUMN_WIDTH = 230
 const TOAST_MS = 1400
+const HINT_MS = 6000
 const TRAIN = 'the train'
+const PLANE = 'the plane'
 const SNIPER_RELOAD = 2.5 // must match SNIPER_RELOAD_SECONDS in src/weapon.blood
 const SCOPE_JOLT = 150 // vmin per radian the scope moves with the gun
 
@@ -99,17 +101,25 @@ export function createHud(isClear, drawMap) {
     ], duration)
   }
 
-  function showToast() {
+  function showToast(ms, ...content) {
+    toast.replaceChildren(...content)
     toasted?.cancel()
     toast.hidden = false
-    toasted = toast.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], TOAST_MS)
+    toasted = toast.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], ms)
     toasted.onfinish = () => { toast.hidden = true }
   }
 
-  function addToFeed(shooter, victim, slot) {
+  function stamped(text) {
+    const stamp = document.createElement('span')
+    stamp.className = 'stamp'
+    stamp.append(text)
+    return stamp
+  }
+
+  function addToFeed(shooter, victim, slot, crashed) {
     const row = document.createElement('li')
-    // Nobody shot whom the train hit.
-    row.append(shooter < 0 ? TRAIN : nameElement(names[shooter], shooter === slot), ' killed ', nameElement(names[victim], victim === slot))
+    // Nobody shot whom the train hit, or who crashed.
+    row.append(shooter < 0 ? crashed ? PLANE : TRAIN : nameElement(names[shooter], shooter === slot), ' killed ', nameElement(names[victim], victim === slot))
     feed.append(row)
     if (feed.children.length > FEED_ROWS) feed.firstChild.remove()
     row.animate([{ opacity: 1 }, { opacity: 1, offset: 0.9 }, { opacity: 0 }], FEED_MS).onfinish = () => row.remove()
@@ -269,10 +279,13 @@ export function createHud(isClear, drawMap) {
       const confirmed = event[10] === 1
       if (confirmed && (kind === 3 || kind === 6)) mark(HIT)
       if (confirmed && (kind === 4 || kind === 7)) mark(KILL)
-      if (kind === 10 && event[9] === slot) showToast()
+      if (kind === 10 && event[9] === slot) showToast(TOAST_MS, stamped('sniper'))
+      if (kind === 12 && event[9] === slot) mark(HIT)
+      if (kind === 11 && event[9] === slot) showToast(HINT_MS, stamped('plane'), ' forward to go, look up to climb')
       if (kind !== 7) return
-      addToFeed(event[8], event[9], slot)
-      if (event[9] === slot) killerName = event[8] < 0 ? TRAIN : names[event[8]]
+      const crashed = event[7] === 0
+      addToFeed(event[8], event[9], slot, crashed)
+      if (event[9] === slot) killerName = event[8] < 0 ? crashed ? PLANE : TRAIN : names[event[8]]
     },
     update(frame, camera) {
       if (frame.slot < 0) return
@@ -287,6 +300,11 @@ export function createHud(isClear, drawMap) {
         element('sniper-left').hidden = !now
         element('sniper').textContent = now
       })
+      change('plane', view[10] === 1 && view[17] > 0 ? Math.ceil(view[17]) : 0, (now) => {
+        element('plane-left').hidden = !now
+        element('plane').textContent = now
+      })
+      change('get-off', view[10] === 1 && frame.aboard && isAtPlatform(view), (now) => { element('get-off').hidden = !now })
       change('reloading', view[10] === 1 && view[14] > 0, (now) => { element('reloading').hidden = !now })
       updateCycle(view)
       if (hud.hidden) return

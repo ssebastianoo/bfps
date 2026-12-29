@@ -47,7 +47,8 @@
     <path id="marker" d="M-12-12-6-6M12-12 6-6M-12 12-6 6M12 12 6 6"/>
   </svg>
   <p id="reloading" hidden>reloading</p>
-  <p id="toast" hidden><span class="stamp">sniper</span></p>
+  <p id="toast" hidden></p>
+  <p id="get-off" hidden><span class="stamp">get off here</span></p>
   <div id="dead" hidden>
     <p id="cause" hidden>killed by <span class="stamp"><bdi id="killer"></bdi></span></p>
     <p class="back">back in <b id="countdown"></b></p>
@@ -59,7 +60,7 @@
       <ol id="messages"></ol>
       <input id="message" maxlength="120" placeholder="message" aria-label="message" autocomplete="off" hidden>
     </div>
-    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <span id="sniper-left" hidden>sniper <b id="sniper">0</b></span> <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
+    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <span id="sniper-left" hidden>sniper <b id="sniper">0</b></span> <span id="plane-left" hidden>plane <b id="plane">0</b> jump to get out</span> <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
   </div>
   <div id="touch">
     <div id="stick" hidden><i id="knob"></i></div>
@@ -85,7 +86,7 @@
       <p id="lead">
         a <span class="stamp">free-for-all</span> in an open arena.<br>
         <span class="stamp">five hits</span> to the body kill. aim for the head, and get close.<br>
-        three seconds later you are back.<br>
+        three seconds later you are back, and safe for two more.<br>
         burst a <span class="stamp">red drop</span> for 30 health, kill for 10.<br>
         <span class="stamp">snipers</span> lie around. walk over one: it is yours for a minute. a head shot kills, one shot bursts a drop.
       </p>

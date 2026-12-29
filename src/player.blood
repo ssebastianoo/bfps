@@ -21,7 +21,7 @@ pub const PLAYER_HEIGHT: f32 = 1.8
 pub const CROUCH_DROP: f32 = 0.6
 pub const PLAYER_RADIUS: f32 = 0.35
 pub const PLAYER_HEALTH: f32 = 100.0
-pub const PLAYER_FLOATS: u64 = 21
+pub const PLAYER_FLOATS: u64 = 22
 
 const WALK_SPEED: f32 = 4.5
 const SPRINT_SPEED: f32 = 7.5
@@ -40,7 +40,7 @@ pub const SKIN: f32 = 0.001
 const FOV_Y: f32 = 1.2217305
 
 /// `pos` is the point between the feet. Yaw 0 looks down -Z; positive yaw turns left.
-/// The fields are the PLAYER record's 21 floats, in order. An unused slot is all zero.
+/// The fields are the PLAYER record's 22 floats, in order. An unused slot is all zero.
 @repr(C)
 @derive(Copy)
 pub struct Player {
@@ -66,6 +66,8 @@ pub struct Player {
     pub sniper: f32
     /// Where the front of the train was in the last step. While it carries the player, `vel` is relative to it.
     pub train: f32
+    /// Seconds of flight left in a plane; 0 on foot, -1 in a wreck.
+    pub plane: f32
 }
 
 pub const NO_PLAYER: Player = Player {
@@ -86,6 +88,7 @@ pub const NO_PLAYER: Player = Player {
     reload_in: 0.0
     sniper: 0.0
     train: 0.0
+    plane: 0.0
 }
 
 /// NaN and infinities become 0, so they can't spread through the state.
@@ -113,6 +116,7 @@ pub fn Player.read(from: [f32], at: u64) -> Player {
         reload_in: finite(from[at + 18])
         sniper: finite(from[at + 19])
         train: finite(from[at + 20])
+        plane: finite(from[at + 21])
     }
 }
 
@@ -134,6 +138,7 @@ pub fn Player.write(p: Player, mut out: [f32], at: u64) {
     out[at + 18] = p.reload_in
     out[at + 19] = p.sniper
     out[at + 20] = p.train
+    out[at + 21] = p.plane
 }
 
 pub fn put_vec(mut out: [f32], at: u64, v: math.Vec3) {
@@ -255,17 +260,26 @@ fn Player.walk(mut p: Player, keys: u32, dt: f32) {
         }
     }
     // Getting off keeps the train's speed. Getting on takes it at once, or the wagon would slip away underfoot.
-    if aboard != p.is_aboard() { p.vel.x = if aboard { p.vel.x + TRAIN_SPEED } else { 0.0 } }
+    if aboard != p.is_aboard() {
+        if is_turned(p.train) {
+            p.vel.z = if aboard { p.vel.z + TRAIN_SPEED } else { 0.0 }
+        } else {
+            p.vel.x = if aboard { p.vel.x + TRAIN_SPEED } else { 0.0 }
+        }
+    }
 }
 
 /// How much of the move `d` along axis `i` the body can make from `from` before it touches something.
 fn Player.travel(p: Player, from: math.Vec3, i: u64, d: f32) -> f32 {
     let body = body_at(from, p.crouch)
     // The train takes whoever is aboard out of the arena and back in.
-    let move_by = if i == 0 && body.is_aboard(p.train) { d } else {
-        std.f32.clamp(d, BOUNDS.min[i] - body.min[i], BOUNDS.max[i] - body.max[i])
+    let (track, front) = along_track(p.train)
+    let zone = if is_at_hangar(from) { HANGAR_ZONE } else { BOUNDS }
+    let move_by = if i == track && body.is_aboard(p.train) { d } else {
+        std.f32.clamp(d, zone.min[i] - body.min[i], zone.max[i] - body.max[i])
     }
     for b in BLOCKS { move_by = body.stop(b, i, d, move_by) }
+    for b in HANGAR { move_by = body.stop(b, i, d, move_by) }
     if is_on_track(from) {
         for n in 0..TRAIN_PARTS { move_by = body.stop(train_part(p.train, n), i, d, move_by) }
     }
@@ -288,17 +302,22 @@ fn Block.stop(body: Block, b: Block, i: u64, d: f32, move_by: f32) -> f32 {
 
 /// One step of movement and weapon with this look and the front of the train at `train`. Returns whether the gun fired.
 pub fn Player.step(mut p: Player, keys: u32, yaw: f32, pitch: f32, train: f32) -> bool {
-    if !p.is_alive() { return false }
+    if !p.is_alive() || p.plane < 0.0 { return false }
     if std.f32.is_finite(yaw) && std.f32.is_finite(pitch) {
         p.yaw = wrap_yaw(yaw)
         p.pitch = clamp_pitch(pitch)
     }
     // Under the train nothing more happens; the server has the verdict.
     if !p.ride(train) { return false }
-    p.duck(keys & KEY_CROUCH != 0)
-    for i in 0..2u64 {
-        p.walk(keys, STEP_SECONDS / 2.0)
-        if p.is_run_over() { return false }
+    if p.is_flying() {
+        p.fly(keys)
+        if p.plane < 0.0 || p.is_run_over() { return false }
+    } else {
+        p.duck(keys & KEY_CROUCH != 0)
+        for i in 0..2u64 {
+            p.walk(keys, STEP_SECONDS / 2.0)
+            if p.is_run_over() { return false }
+        }
     }
     p.trigger(keys & KEY_FIRE != 0, keys & KEY_RELOAD != 0)
 }

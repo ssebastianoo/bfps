@@ -513,8 +513,9 @@ async function start() {
       audio.onEvent(event, frame)
     }
     audio.train(frame)
+    audio.plane(frame)
     hud.update(frame, matrix)
-    renderer.draw({ camera: matrix, view, players, targets, pickups: frame.pickups, train: frame.train, slot, seconds, aim })
+    renderer.draw({ camera: matrix, view, players, targets, pickups: frame.pickups, plane: frame.plane, train: frame.train, rushing: frame.rushing, slot, seconds, aim })
   }
 
   let stopped = false

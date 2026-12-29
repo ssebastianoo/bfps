@@ -1,4 +1,6 @@
-// WebGL 2 renderer: arena, train, players, targets, sniper pickups, ink splats, particles, gun and film grain.
+// WebGL 2 renderer: arena, train, plane, players, targets, sniper pickups, ink splats, particles, gun and film grain.
+
+import { onTrack } from './net.js'
 
 const FOV = 1.2217305
 const MAX_PIXEL_RATIO = 2
@@ -7,19 +9,29 @@ const MEDIUM_PIXEL_RATIO = 1
 const LOW_PIXEL_RATIO = 0.6
 const GUN_FOV = 1.1
 const PLAYERS = 50
-const PLAYER_FLOATS = 21
+const PLAYER_FLOATS = 22
 const SNIPER = 19 // in a player record: more than 0 while holding a sniper
+const PLANE = 21 // more than 0 in the plane
 const FIGURE_FLOATS = 14
+const PLANE_AT = [168, 0, 38] // PLANE_AT in src/plane.blood
+// The hangar's platform, from HANGAR in src/plane.blood: x, y, z and size of the lamps on its edge and on the pillars behind.
+const PLATFORM = [146, 182]
+const PLATFORM_LAMPS = [
+  ...Array.from({ length: 18 }, (_, i) => [PLATFORM[0] + 1 + i * 2, 0.5, 19.95, 0.28]),
+  ...[155.3, 164.3, 173.3].map((x) => [x, 2.3, 21.95, 1.1]),
+]
 const PICKUPS = 16 // room for more than net.js sends
 const PICKUP_FLOATS = 4
+const PLANES = 4 // more than there are
 const SPLATS = 1024
 // These must match src/train.blood.
 export const TRACK_Z = 18
+export const TRACK_X = -18
 const TRAIN_CARS = 5
 const CAR_LENGTH = 11
 const CAR_PITCH = 11.8
 export const TRAIN_LENGTH = CAR_PITCH * TRAIN_CARS
-const TRACK_END = 300 // beyond the fog, also for those who ride out of the arena
+const TRACK_END = 380 // beyond the fog, also for those who ride out of the arena
 const SPLAT_FLOATS = 16
 const DROPLETS = 2560
 const OWN_TRACERS = 8
@@ -28,6 +40,7 @@ const STREAK_FLOATS = 8
 const TRACER_SECONDS = 0.09
 const SNIPER_TRACER_SECONDS = 0.22
 const FLASH_SECONDS = 0.05
+const SPAWN_SAFE_SECONDS = 2 // SPAWN_SAFE_TICKS in src/match.blood
 const GRAVITY = 14
 // Joints of a figure in metres; shoulders and neck are above the hip.
 const HIP = 0.9
@@ -73,12 +86,18 @@ layout(location = 1) in vec3 normal;
 layout(location = 2) in vec4 face;
 uniform mat4 camera;
 uniform float shift; // along the track, for the train
+uniform bool turned; // onto the second track
 out vec3 v_position;
 out vec3 v_normal;
 out vec4 v_face;
 void main() {
   v_position = position + vec3(shift, 0.0, 0.0);
   v_normal = normal;
+  if (turned) {
+    // A little higher, or the rails would flicker where they cross.
+    v_position = vec3(${TRACK_X}.0 - v_position.z + ${TRACK_Z}.0, v_position.y + 0.004, v_position.x);
+    v_normal = vec3(-normal.z, normal.y, normal.x);
+  }
   v_face = face;
   gl_Position = camera * vec4(v_position, 1.0);
 }`, `${EDGE}
@@ -289,7 +308,7 @@ layout(location = 2) in vec4 face;
 layout(location = 3) in float tone;
 layout(location = 4) in float bone;
 layout(location = 5) in vec4 hip;  // w: yaw
-layout(location = 6) in vec4 look; // pitch, torso pitch, leg yaw, hit flash
+layout(location = 6) in vec4 look; // pitch, torso pitch, leg yaw, hit flash or -1 while protected
 layout(location = 7) in vec4 legs; // left thigh and knee, right thigh and knee
 layout(location = 8) in vec2 boots; // left and right pitch
 uniform mat4 camera;
@@ -342,12 +361,14 @@ flat in float v_tone;
 flat in float v_flash;
 out vec4 color;
 void main() {
+  // Every other pixel: half see-through, without sorting.
+  if (v_flash < 0.0 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
   vec3 n = normalize(v_normal);
   vec3 v = normalize(eye - v_position);
   float light = 0.38 + 0.75 * max(dot(n, normalize(vec3(-0.5, 0.75, 0.4))), 0.0) + 0.3 * max(dot(n, v), 0.0);
   vec3 lit = vec3(v_tone, v_tone, v_tone * 1.03) * light;
   lit = mix(lit, vec3(0.92), edge(v_face.xy, v_face.zw, 0.003) * 0.8);
-  lit = mix(lit, vec3(1.0), v_flash * 0.9);
+  lit = mix(lit, vec3(1.0), max(v_flash, 0.0) * 0.9);
   color = vec4(mix(lit, SKY, far_fog(v_position)), 1.0);
 }`]
 
@@ -612,8 +633,8 @@ function pickupMesh() {
   return new Float32Array(model.out)
 }
 
-// Turns a model that points forward to point along +X, over the track.
-function onTrack({ out }) {
+// Turns a model that points forward to point along +X, over the first track.
+function alongTrack({ out }) {
   for (let i = 0; i < out.length; i += 12) {
     [out[i], out[i + 2]] = [-out[i + 2], out[i] + TRACK_Z];
     [out[i + 3], out[i + 5]] = [-out[i + 5], out[i + 3]]
@@ -658,7 +679,10 @@ function trainMesh(parts) {
     model.x = x
     box(0.1, at(10.5), at(10.7), 1.5, 1.9, 0.2) // lamps
   }
-  return onTrack(model)
+  model.x = 0
+  box(0.1, at(-0.03), at(0), 1.65, 2.05, 0.2) // BUTTON in src/train.blood, at the end of the passage
+  box(0.1, at(-0.08), at(-0.03), 1.76, 1.94, 0.09)
+  return alongTrack(model)
 }
 
 // Rails and sleepers, flat enough to walk over without noticing.
@@ -669,7 +693,41 @@ function trackMesh() {
     model.x = x
     model.box(0.1, -TRACK_END, TRACK_END, 0.03, 0.09, 0.05)
   }
-  return onTrack(model)
+  return alongTrack(model)
+}
+
+// The plane on the figure shader's arm bone, open at the top for its pilot. Heights are above the ground it stands on.
+const PLANE_PIVOT = 0.9
+function planeModel() {
+  const model = modeller()
+  Object.assign(model, { bone: 2, light: 1 })
+  const at = (y) => y - PLANE_PIVOT
+  return { model, at, box: (tone, f0, f1, y0, y1, w) => model.box(tone, f0, f1, at(y0), at(y1), w) }
+}
+
+function planeMesh() {
+  const { model, at, box } = planeModel()
+  box(0.22, -0.5, 1.5, 0.45, 1.1, 0.45) // body
+  model.part(0.22, [-2.6, at(0.85), 0.12], [-0.5, at(0.45), 0.45], [-0.5, at(1.1), 0.45], [-2.6, at(1.1), 0.12])
+  model.part(0.16, [1.5, at(0.45), 0.45], [2.1, at(0.6), 0.28], [2.1, at(1), 0.28], [1.5, at(1.1), 0.45]) // nose
+  box(0.4, 2.1, 2.3, 0.72, 0.88, 0.08)
+  box(0.3, -0.1, 1, 0.6, 0.7, 2.7) // wings
+  box(0.3, -2.6, -2.1, 1, 1.06, 0.95)
+  model.part(0.3, [-2.6, at(1.1), 0.03], [-1.9, at(1.1), 0.03], [-2.3, at(1.75), 0.03], [-2.6, at(1.75), 0.03]) // fin
+  box(0.4, 0.85, 0.89, 1.1, 1.18, 0.3) // windshield
+  for (const x of [-0.6, 0.6]) {
+    model.x = x
+    box(0.1, 0.55, 1.05, 0, 0.42, 0.07)
+    box(0.18, 0.75, 0.85, 0.3, 0.62, 0.03)
+  }
+  return new Float32Array(model.out)
+}
+
+// Only to be seen while it stands.
+function propellerMesh() {
+  const { model, box } = planeModel()
+  box(0.3, 2.18, 2.22, 0.1, 1.5, 0.05)
+  return new Float32Array(model.out)
 }
 
 // Thigh and knee angles that put the ankle "forward" of and "down" from the hip.
@@ -741,6 +799,9 @@ function arenaFaces(vertices, count) {
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
+// Whether a passenger seen from `view` can get off onto the platform. Not near its end: a fast train would take them past it before they are out.
+export const isAtPlatform = (view) => Math.abs(view[2] - TRACK_Z) < 3 && view[0] > PLATFORM[0] && view[0] < PLATFORM[1] - 10
+
 export function createRenderer(canvas, vertices, count, trainParts) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' })
   if (!gl) throw Error('This game needs WebGL 2')
@@ -783,12 +844,15 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   const pickupVertices = pickupMesh()
   const trainVertices = trainMesh(trainParts)
   const trackVertices = trackMesh()
+  const planeVertices = planeMesh()
+  const propellerVertices = propellerMesh()
   const faces = arenaFaces(vertices, count)
   const figures = new Float32Array(PLAYERS * FIGURE_FLOATS)
   const sniperFigures = new Float32Array(PLAYERS * FIGURE_FLOATS) // those holding a sniper, drawn with its mesh
   const pickupFigures = new Float32Array(PICKUPS * FIGURE_FLOATS)
-  const LAMPS = 2
-  const pickupGlows = new Float32Array((PICKUPS + LAMPS) * 8) // and the lamps of the train
+  const planeFigures = new Float32Array(PLANES * FIGURE_FLOATS)
+  const LAMPS = 3 + PLATFORM_LAMPS.length
+  const pickupGlows = new Float32Array((PICKUPS + LAMPS) * 8) // and the lamps and button of the train, and the platform's lamps
   const splats = new Float32Array(SPLATS * SPLAT_FLOATS)
   const streaks = new Float32Array((DROPLETS + TRACERS) * STREAK_FLOATS)
 
@@ -796,6 +860,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   const figureBuffer = buffer(figures, gl.DYNAMIC_DRAW)
   const sniperFigureBuffer = buffer(sniperFigures, gl.DYNAMIC_DRAW)
   const pickupBuffer = buffer(pickupFigures, gl.DYNAMIC_DRAW)
+  const planeBuffer = buffer(planeFigures, gl.DYNAMIC_DRAW)
   const pickupGlowBuffer = buffer(pickupGlows, gl.DYNAMIC_DRAW)
   const splatBuffer = buffer(splats, gl.DYNAMIC_DRAW)
   const streakBuffer = buffer(streaks, gl.DYNAMIC_DRAW)
@@ -809,6 +874,8 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   const figureArray = vertexArray([buffer(figureVertices, gl.STATIC_DRAW), modelLayout], [figureBuffer, figureLayout, 1])
   const sniperFigureArray = vertexArray([buffer(sniperFigureVertices, gl.STATIC_DRAW), modelLayout], [sniperFigureBuffer, figureLayout, 1])
   const pickupArray = vertexArray([buffer(pickupVertices, gl.STATIC_DRAW), modelLayout], [pickupBuffer, figureLayout, 1])
+  const planeArray = vertexArray([buffer(planeVertices, gl.STATIC_DRAW), modelLayout], [planeBuffer, figureLayout, 1])
+  const propellerArray = vertexArray([buffer(propellerVertices, gl.STATIC_DRAW), modelLayout], [planeBuffer, figureLayout, 1])
   const pickupGlowArray = vertexArray([pickupGlowBuffer, [[2, 4], [3, 4]], 1])
   const targetArray = vertexArray([buffer(drop, gl.STATIC_DRAW), [[0, 3], [1, 3]]], targetInstances)
   const glowArray = vertexArray(targetInstances)
@@ -827,7 +894,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   const droplets = Array.from({ length: DROPLETS }, () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0, age: 1, life: 1 }))
   const tracers = Array.from({ length: TRACERS }, () => ({ from: [0, 0, 0], to: [0, 0, 0], age: 1, life: 1, width: 0 }))
   // What each player's figure needs from one frame to the next.
-  const bodies = Array.from({ length: PLAYERS }, () => ({ shown: false, height: HIP, crouch: 0, stride: 0, way: 1, run: 0, air: 0, legYaw: 0, flash: 0, seed: 0 }))
+  const bodies = Array.from({ length: PLAYERS }, () => ({ shown: false, height: HIP, crouch: 0, stride: 0, way: 1, run: 0, air: 0, legYaw: 0, flash: 0, seed: 0, safeUntil: 0, heading: Math.PI / 2 }))
   const projection = new Float32Array(16)
   const pose = new Float32Array(16)
   pose[0] = pose[5] = pose[10] = pose[15] = 1
@@ -835,6 +902,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   const muzzle = [0, 0, -1] // in view space, for the gun's projection
 
   let aspect = 1
+  let parkedCount = 0 // planes in the hangar, in sight
   let time = 0
   let nextSplat = 0
   let splatCount = 0
@@ -1005,7 +1073,10 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   function onEvent(event, { slot, view, players, zoom }) {
     const [kind, x, y, z, nx, ny, nz, , shooter, victim, confirm] = event
     if (kind === 8) {
-      if (victim >= 0) bodies[victim].shown = false
+      if (victim >= 0) {
+        bodies[victim].shown = false
+        bodies[victim].safeUntil = time + SPAWN_SAFE_SECONDS
+      }
       return
     }
     if (kind === 5) {
@@ -1047,15 +1118,17 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       }
       const yaw = players[p + 6]
       const [vx, vz] = [players[p + 3], players[p + 5]]
-      const speed = Math.hypot(vx, vz)
+      // Pilots sit in the plane, as if crouching.
+      const flying = players[p + PLANE] > 0
+      const speed = flying ? 0 : Math.hypot(vx, vz)
       // Legs turn towards the movement, at most sideways; beyond that they run backwards.
       const forward = -vx * Math.sin(yaw) - vz * Math.cos(yaw)
       const left = -vx * Math.cos(yaw) + vz * Math.sin(yaw)
       const way = forward < -0.2 * speed ? -1 : 1
       const legYaw = speed > 0.3 ? Math.max(-1.1, Math.min(1.1, Math.atan2(left * way, forward * way))) : 0
-      const [run, air] = [Math.min(speed / 7, 1), players[p + 8] > 0 ? 0 : 1]
+      const [run, air] = [Math.min(speed / 7, 1), players[p + 8] > 0 || flying ? 0 : 1]
       // Rounded, because the legs shorten slowly at first when they bend.
-      const crouch = Math.sin(players[p + 16] * Math.PI / 2)
+      const crouch = flying ? 1 : Math.sin(players[p + 16] * Math.PI / 2)
       const follow = body.shown ? 1 - Math.exp(-seconds * 14) : 1
       body.shown = true
       body.way = way
@@ -1092,19 +1165,46 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       const out = sniping ? sniperFigures : figures
       const at = (sniping ? heavy++ : plain++) * FIGURE_FLOATS
       out[at] = players[p] + Math.sin(yaw) * CROUCH_BACK * crouch
-      out[at + 1] = players[p + 1] + body.height
+      out[at + 1] = players[p + 1] + body.height + (flying ? 0.35 : 0)
       out[at + 2] = players[p + 2] + Math.cos(yaw) * CROUCH_BACK * crouch
       out[at + 3] = yaw
       out[at + 4] = players[p + 7]
       out[at + 5] = torsoPitch(players[p + 7], body)
       out[at + 6] = body.legYaw
-      out[at + 7] = players[p + 14]
+      out[at + 7] = time < body.safeUntil ? -1 : players[p + 14]
       out.set(legs, at + 8)
       // Boots go along with the shins; crouched they are flat, except the one behind the knee.
       out[at + 12] = (legs[0] - legs[1]) * (1 - crouch)
       out[at + 13] = (legs[2] - legs[3]) * (1 - crouch) - 1.2 * (1 - walk) * crouch
     }
     return [plain, heavy]
+  }
+
+  // The plane in the hangar comes first, then those that fly, my own too; returns how many there are.
+  function updatePlanes(players, parked, view) {
+    let count = 0
+    const put = (x, y, z, yaw, pitch) => {
+      const at = count++ * FIGURE_FLOATS
+      planeFigures.fill(0, at, at + FIGURE_FLOATS)
+      planeFigures.set([x, y + PLANE_PIVOT - SHOULDER, z, yaw, pitch], at)
+    }
+    // Figures are seen farther than walls: from the arena it would give the hangar away.
+    if (parked && Math.hypot(PLANE_AT[0] - view[0], PLANE_AT[2] - view[2]) < 60) put(...PLANE_AT, Math.PI / 2, 0)
+    parkedCount = count
+    for (let i = 0; i < PLAYERS && count < PLANES; i++) {
+      const p = i * PLAYER_FLOATS
+      const body = bodies[i]
+      if (!(players[p + PLANE] > 0 && players[p + 10] > 0)) {
+        body.heading = Math.PI / 2
+        continue
+      }
+      // It points where it goes, not where the pilot looks.
+      const [vx, vy, vz] = players.subarray(p + 3, p + 6)
+      const flat = Math.hypot(vx, vz)
+      if (flat > 0.5) body.heading = Math.atan2(-vx, -vz)
+      put(players[p], players[p + 1], players[p + 2], body.heading, flat > 0.5 ? Math.atan2(vy, flat) : 0)
+    }
+    return count
   }
 
   // Each present pickup hovers and turns over its spot; returns how many there are.
@@ -1126,10 +1226,24 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     return count
   }
 
-  // The lamps of the train, after the pickups' glows; returns how many there are of both.
-  function addLamps(count, train) {
+  // The lamps of the train, its button and the platform, after the pickups' glows; returns how many there are of all.
+  function addLamps(count, train, rushing, view) {
+    // Only for those who are out there: glows are seen farther than walls, and would give the hangar away.
+    if (view[0] > 100) {
+      for (const [x, y, z, size] of PLATFORM_LAMPS) {
+        // A wave of light that runs along with the train.
+        const wave = Math.max(0, Math.sin(time * 5 - x * 0.35)) ** 4
+        pickupGlows.set([x, y, z, size, 1, 1, 1.2 + 1.6 * wave, 1], count++ * 8)
+      }
+    }
     if (Number.isNaN(train)) return count
-    for (const side of [-0.6, 0.6]) pickupGlows.set([train - 0.2, 1.7, TRACK_Z + side, 0.7, 1, 1, 1.4, 1], count++ * 8)
+    const { turned, front } = onTrack(train)
+    const put = (along, y, side, size, light) => {
+      const at = turned ? [TRACK_X + side, y, front + along] : [front + along, y, TRACK_Z + side]
+      pickupGlows.set([...at, size, 1, 1, light, 1], count++ * 8)
+    }
+    for (const side of [-0.6, 0.6]) put(-0.2, 1.7, side, 0.7, 1.4)
+    put(-CAR_LENGTH - 0.12, 1.85, 0, rushing ? 0.24 : 0.16, rushing ? 2.4 : 1.2 + 0.4 * Math.sin(time * 4))
     return count
   }
 
@@ -1246,8 +1360,8 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 
-  // pickups may be missing, from a server without them. train is where the front of the train is.
-  function draw({ camera, view, players, targets, pickups = [], train = NaN, slot, seconds, aim }) {
+  // pickups may be missing, from a server without them. plane is whether it is in the hangar, train where the front of the train is, rushing whether it goes fast.
+  function draw({ camera, view, players, targets, pickups = [], plane = false, train = NaN, rushing = false, slot, seconds, aim }) {
     const step = Math.min(seconds, 0.1)
     const alive = slot >= 0 && view[10] > 0
     if (!alive || slot !== lastSlot) resetGun()
@@ -1258,7 +1372,8 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     if (alive) moveGun(view, step, aim)
     const [figureCount, sniperFigureCount] = updateFigures(players, slot, step)
     const pickupCount = updatePickups(pickups)
-    const glowCount = addLamps(pickupCount, train)
+    const planeCount = updatePlanes(players, plane, view)
+    const glowCount = addLamps(pickupCount, train, rushing, view)
     const streakCount = updateStreaks(step)
     const targetCount = Math.min(targets.length >> 3, 10)
 
@@ -1268,6 +1383,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       [figureBuffer, figures, figureCount, FIGURE_FLOATS],
       [sniperFigureBuffer, sniperFigures, sniperFigureCount, FIGURE_FLOATS],
       [pickupBuffer, pickupFigures, pickupCount, FIGURE_FLOATS],
+      [planeBuffer, planeFigures, planeCount, FIGURE_FLOATS],
       [pickupGlowBuffer, pickupGlows, glowCount, 8],
     ]) {
       if (!used) continue
@@ -1292,12 +1408,18 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     gl.useProgram(world.program)
     gl.uniform1f(world.uniforms.flash, shownFlash)
     gl.uniform1f(world.uniforms.shift, 0)
+    gl.uniform1i(world.uniforms.turned, 0)
     gl.bindVertexArray(worldArray)
     gl.drawArrays(gl.TRIANGLES, 0, count)
     gl.bindVertexArray(trackArray)
-    gl.drawArrays(gl.TRIANGLES, 0, trackVertices.length / 12)
+    for (const turned of [0, 1]) {
+      gl.uniform1i(world.uniforms.turned, turned)
+      gl.drawArrays(gl.TRIANGLES, 0, trackVertices.length / 12)
+    }
     if (!Number.isNaN(train)) {
-      gl.uniform1f(world.uniforms.shift, train)
+      const { turned, front } = onTrack(train)
+      gl.uniform1i(world.uniforms.turned, turned ? 1 : 0)
+      gl.uniform1f(world.uniforms.shift, front)
       gl.bindVertexArray(trainArray)
       gl.drawArrays(gl.TRIANGLES, 0, trainVertices.length / 12)
     }
@@ -1309,6 +1431,10 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     gl.drawArraysInstanced(gl.TRIANGLES, 0, sniperFigureVertices.length / 12, sniperFigureCount)
     gl.bindVertexArray(pickupArray)
     gl.drawArraysInstanced(gl.TRIANGLES, 0, pickupVertices.length / 12, pickupCount)
+    gl.bindVertexArray(planeArray)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, planeVertices.length / 12, planeCount)
+    gl.bindVertexArray(propellerArray)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, propellerVertices.length / 12, parkedCount)
 
     gl.useProgram(target.program)
     gl.bindVertexArray(targetArray)

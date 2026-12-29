@@ -39,8 +39,12 @@ pub const EVENT_KILL: f32 = 7.0
 pub const EVENT_SPAWN: f32 = 8.0
 /// 9 is the page's own guess of a shot.
 pub const EVENT_PICKUP: f32 = 10.0
+/// `victim` got into the plane.
+pub const EVENT_BOARD: f32 = 11.0
+/// `victim` shot the button in the train. `target` is 0 if that made it go fast, -1 if it already did.
+pub const EVENT_RUSH: f32 = 12.0
 
-/// `target` is a target index, or a pickup's for `EVENT_PICKUP`; `shooter` and `victim` are player slots. -1 means none.
+/// `target` is a target index, or a pickup's for `EVENT_PICKUP`, or 0 for a kill in a plane crash; `shooter` and `victim` are player slots. -1 means none.
 @repr(C)
 @derive(Copy)
 pub struct Event {
@@ -134,9 +138,14 @@ pub struct Body {
     pub at: math.Vec3
     pub crouch: f32
     pub life: u32
+    /// A player in a plane, which is hit in their place.
+    pub flying: bool
 }
 
-pub const NO_BODY: Body = Body { at: math.Vec3.ZERO, crouch: 0.0, life: 0 }
+pub const NO_BODY: Body = Body { at: math.Vec3.ZERO, crouch: 0.0, life: 0, flying: false }
+
+/// The hit volume of a player's body.
+pub fn Body.volume(b: Body) -> Block { if b.flying { plane_at(b.at) } else { body_at(b.at, b.crouch) } }
 
 pub const MAX_PLAYERS: u64 = 50
 /// The players' slots, then the targets.
@@ -159,7 +168,7 @@ pub fn trace(eye: math.Vec3, dir: math.Vec3, range: f32, shooter: u64, bodies: [
     }
     for i in 0..MAX_PLAYERS {
         if i != shooter && bodies[i].life != 0
-            && body_at(bodies[i].at, bodies[i].crouch).ray(eye, dir) is .Some(hit) && hit.distance < nearest {
+            && bodies[i].volume().ray(eye, dir) is .Some(hit) && hit.distance < nearest {
             nearest = hit.distance
             shot.kind = EVENT_WOUND
             shot.normal = hit.normal
@@ -204,7 +213,10 @@ pub fn shot_damage(shot: Event, eye: math.Vec3, dir: math.Vec3, b: Body, sniper:
     } else {
         [HEAD_DAMAGE, BODY_DAMAGE, LEG_DAMAGE]
     }
-    let part: u64 = if shot.normal == math.Vec3.Y || height >= top - HEAD_SIZE {
+    // A plane has no head.
+    let part: u64 = if b.flying {
+        1
+    } else if shot.normal == math.Vec3.Y || height >= top - HEAD_SIZE {
         0
     } else if height >= std.f32.lerp(HIP, CROUCH_HIP, b.crouch) {
         1
@@ -220,7 +232,7 @@ pub fn read_bodies(players: [f32], targets: [f32], mut bodies: [Body]) {
     if players.len() >= MAX_PLAYERS * PLAYER_FLOATS {
         for i in 0..MAX_PLAYERS {
             let p = Player.read(players, i * PLAYER_FLOATS)
-            if p.is_alive() { bodies[i] = Body { at: p.pos, crouch: p.crouch, life: 1 } }
+            if p.is_alive() { bodies[i] = Body { at: p.pos, crouch: p.crouch, life: 1, flying: p.is_flying() } }
         }
     }
     if targets.len() >= TARGET_COUNT * TARGET_FLOATS {
@@ -231,6 +243,7 @@ pub fn read_bodies(players: [f32], targets: [f32], mut bodies: [Body]) {
                     at: finite_vec(targets[at], targets[at + 1], targets[at + 2])
                     crouch: 0.0
                     life: 1
+                    flying: false
                 }
             }
         }

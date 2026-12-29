@@ -34,7 +34,8 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #cycle .track { stroke: #ffffff40; }
 #cycle .fill { stroke: #fff; stroke-dasharray: 1; }
 #reloading { position: absolute; top: calc(50% + 28px); width: 100%; font-size: 13px; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
-#toast { position: absolute; top: calc(50% - 64px); width: 100%; font-size: 13px; text-align: center; }
+#toast, #get-off { position: absolute; top: calc(50% - 64px); width: 100%; font-size: 13px; text-align: center; }
+#get-off { top: calc(50% - 100px); font-size: 20px; }
 /* The scope: black around a circle with a thin grey rim, and thin lines across it. hud.js fades it in,
    jolts it while the bolt is worked, and dims it until the bolt is closed. Larger than the screen, so a jolt shows no edge. */
 #scope {
@@ -57,8 +58,8 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #map { position: absolute; right: 24px; bottom: 18px; width: 180px; height: 180px; border: 1px solid #ffffff59; background: #0a0a0acc; }
 .score { color: var(--grey); font-size: 13px; }
 .score b { color: #fff; }
-.score b:not(:first-child), #muted, #sniper-left { margin-left: 2ch; }
-#sniper-left { white-space: nowrap; }
+.score b:not(:first-child), #muted, #sniper-left, #plane-left { margin-left: 2ch; }
+#sniper-left, #plane-left { white-space: nowrap; }
 
 
 #vignette { position: absolute; inset: 0; background: radial-gradient(closest-corner, #dc1f3a00 45%, #dc1f3ab3); opacity: 0; }
@@ -383,7 +384,8 @@ body.touch .score {
   line-height: 22px;
   align-content: center;
 }
-body.touch #map { top: var(--top); right: var(--right); bottom: auto; width: 88px; height: 88px; }
+/* It is a canvas too: without left it would keep the 0 from above and lie under the buttons. */
+body.touch #map { left: auto; top: var(--top); right: var(--right); bottom: auto; width: 88px; height: 88px; }
 body.touch #feed { top: calc(var(--top) + 96px); right: var(--right); font-size: 12px; }
 body.touch #feed li:nth-last-child(n+4) { display: none; }
 body.touch #dead { top: calc(50% - 28px); font-size: 15px; text-shadow: 0 0 3px #000, 0 0 3px #000; }
@@ -452,8 +454,9 @@ body.touch #source a { display: inline-block; padding: 11px 2ch 11px 0; }
   body.touch #map { display: none; }
   body.touch .score { left: var(--left); right: var(--right); top: var(--below); height: 22px; font-size: min(13px, 3.4vw); }
   body.touch #muted { position: absolute; right: 0; top: -41px; }
-  /* The line at the top is full: the sniper's time goes under the crosshair. */
-  body.touch #sniper-left { position: fixed; left: 0; right: 0; top: calc(50% + 50px); margin: 0; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  /* The line at the top is full: the sniper's and the plane's time go under the crosshair. */
+  body.touch #sniper-left, body.touch #plane-left { position: fixed; left: 0; right: 0; top: calc(50% + 50px); margin: 0; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+  body.touch #plane-left { top: calc(50% + 68px); }
   body.touch #feed { top: calc(var(--below) + 26px); }
   body.touch #feed bdi { max-width: 12ch; }
   body.touch #chat { width: min(420px, 100vw - var(--left) - var(--right)); }

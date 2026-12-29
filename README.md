@@ -60,8 +60,8 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 - **drops heal.** three hits burst a red drop and give you 30 health. they do not count for the score.
 - **kills heal too**, by 10.
 - **snipers lie around.** walk over one to take it. it lasts a minute: five rounds, one a second. a head shot kills, the body takes 75, one shot bursts a drop, and aiming zooms in further.
-- **mind the train.** once a minute it crosses the arena in front of the house, horn first. it kills whoever is in its way, but the wagons are empty: jump in through a side door and ride. stay aboard at the edge and it brings you back in on the other side; get off out there and you die.
-- **three seconds** after dying you are back, away from the others.
+- **mind the train.** it crosses the arena about once a minute, horn first, in turn on two tracks: from west to east in front of the house, and from north to south beside it. it kills whoever is in its way, but the wagons are empty: jump in through a side door and ride. shoot the glowing button at the front of the first wagon and the train goes twice as fast. keep hitting it, or it slows down after a second. stay aboard at the edge and it brings you back in on the other track; get off out there and you die. almost everywhere.
+- **three seconds** after dying you are back, away from the others. for the first two seconds shots pass through you, and others see you half see-through.
 - **blocks stop shots.** crouching makes you smaller, and slow.
 - **the menu does not pause.** you can still be shot.
 - **aim yourself.** the server removes players whose aim looks automated, and keeps their address out for a day.
@@ -120,6 +120,7 @@ this needs https, or localhost.
 | `src/weapon.blood` | shooting, reloading, what a shot hits and how hard |
 | `src/targets.blood` | floating drops |
 | `src/train.blood` | the train: when it comes, its wagons, whom it carries and whom it hits |
+| `src/plane.blood` | what is out there, and how it flies |
 | `src/match.blood` | the match: players, damage, respawning, scores |
 | `src/exports.blood` | functions the page calls |
 | `src/game_tests.blood` | tests |

@@ -63,7 +63,7 @@ pub fn between(mut state: u32, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * next_
 /// Whether a target can live at `home`, bobbing included.
 fn is_free(m: Match, home: math.Vec3) -> bool {
     let flat = math.Vec3.new(home.x, 0.0, home.z)
-    if flat.length() > SPAWN_REACH { return false }
+    if flat.length() > SPAWN_REACH || is_on_track(home) { return false }
     for p in m.players {
         let feet = math.Vec3.new(p.pos.x, 0.0, p.pos.z)
         if p.is_alive() && flat.distance(feet) < PLAYER_GAP { return false }

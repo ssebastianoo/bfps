@@ -4,11 +4,12 @@
 // Input, binary, client to server:
 //   f64 tick the others were shown at, then per step: u16 keys, f32 yaw, f32 pitch (NaN keeps the look).
 // Snapshot, binary, server to client:
-//   u32 tick, u32 steps of mine handled so far, my exact PLAYER record (20 x f32),
+//   u32 tick, u32 steps of mine handled so far, my exact PLAYER record (21 x f32),
 //   u8 count, then per player (23 bytes): u8 slot, i16 position x3, i8 velocity x3, u16 yaw, i16 pitch,
 //     u8 grounded, u8 health, u16 kills, u16 deaths, u8 flash, u8 crouch, u8 sniper (1 if holding one)
 //     (cooldown, respawn time, ammo and reload time are only in my own record, for others they are 0;
-//     so are the sniper's seconds, which are 1 or 0 for others)
+//     so are the sniper's seconds, which are 1 or 0 for others. Whoever rides the train is where the train
+//     of this tick has them, but in my own record where the train my page showed has me)
 //   10 targets (11 bytes): i16 centre x3, u8 radius, u8 health, u8 flash, u16 age
 //   4 pickups (7 bytes): i16 position on the ground x3, u8 present
 //   u8 count, then per event (19 bytes): u8 kind, f32 position x3, i8 normal x3, i8 target, i8 shooter, i8 victim
@@ -17,11 +18,11 @@
 // The server refuses and kicks by closing with a readable reason.
 
 /** Has to be the one in server/server.blood. Raise both whenever an old page would no longer work. */
-export const VERSION = 9
+export const VERSION = 11
 /** The server's reason for refusing another version. */
 export const VERSION_MISMATCH = 'version mismatch: hard-reload the page'
 export const PLAYERS = 50
-export const PLAYER_FLOATS = 20
+export const PLAYER_FLOATS = 21
 export const TARGETS = 10
 export const TARGET_FLOATS = 8
 /** Sniper rifles: x, y, z, present. */
@@ -37,7 +38,7 @@ export const STEP_BYTES = 10
 export const TICKS_PER_SECOND = 60
 // Numbers are multiplied by these on the wire.
 export const SCALE = {
-  metres: 250, speed: 8, yaw: 65535 / (2 * Math.PI), pitch: 20000, flash: 255, crouch: 255,
+  metres: 120, speed: 8, yaw: 65535 / (2 * Math.PI), pitch: 20000, flash: 255, crouch: 255,
   radius: 100, age: 100, normal: 127,
 }
 
@@ -49,6 +50,8 @@ const STEP = 1 / TICKS_PER_SECOND
 const JUMP = 16
 const FIRE = 64
 const RELOAD = 256
+/** In my record: where the front of the train was in the last step. */
+const TRAIN = 20
 /** Longer frames (a background tab) are cut to this, so at most 6 steps are made at once. */
 const MAX_FRAME = 0.1
 /** How far in the past the others are shown. */
@@ -112,8 +115,8 @@ function lerpAngle(a, b, t) {
   return a + (turn - Math.round(turn / TAU) * TAU) * t
 }
 
-/** Position and crouch: what is smoothed between steps. */
-const poseOf = (record) => [record[0], record[1], record[2], record[16]]
+/** Position and crouch: what is smoothed between steps. Aboard the train x counts from its front, or the wagon would shake around me. */
+const poseOf = (record, aboard) => [record[0] - (aboard ? record[TRAIN] : 0), record[1], record[2], record[16]]
 const eyeHeight = (crouch) => EYE_HEIGHT - CROUCH_DROP * crouch
 
 const distance = (a, b, at = 0) => Math.hypot(a[at] - b[at], a[at + 1] - b[at + 1], a[at + 2] - b[at + 2])
@@ -142,6 +145,7 @@ export function createSession(game) {
   let clock, shownTick // server tick minus local time, and the tick the others are shown at
   let silence
   let state, previous, error // my predicted record, my pose one step earlier, the correction still to hide
+  let aboard, shownX // whether the train carries me, and where I was drawn last
   let stair // how far the eye still is from where the feet's last steps on stairs put it
   let yaw, pitch
   let pending, stepsSent // steps the server has not handled yet
@@ -160,6 +164,8 @@ export function createSession(game) {
     state = new Float32Array(PLAYER_FLOATS)
     previous = [0, 0, 0, 0]
     error = [0, 0, 0, 0]
+    aboard = false
+    shownX = 0
     stair = 0
     yaw = pitch = 0
     pending = []
@@ -176,6 +182,7 @@ export function createSession(game) {
   function readState() {
     game.fps_fighter_get(fighter, recordAt, PLAYER_FLOATS)
     state = floats(recordAt, PLAYER_FLOATS).slice()
+    aboard = game.fps_aboard(fighter) === 1
   }
 
   function receive(data) {
@@ -254,9 +261,10 @@ export function createSession(game) {
     corrected = snapshot
     pending.splice(0, pending.length - (stepsSent - snapshot.handled))
     const before = state
+    const wasAboard = aboard
     floats(recordAt, PLAYER_FLOATS).set(snapshot.me)
     game.fps_fighter_set(fighter, recordAt, PLAYER_FLOATS)
-    for (const step of pending) game.fps_step(fighter, step.keys, step.yaw, step.pitch)
+    for (const step of pending) game.fps_step(fighter, step.keys, step.yaw, step.pitch, step.train)
     readState()
 
     const sameLife = before[10] > 0 && isAlive() && before[13] === state[13]
@@ -265,11 +273,13 @@ export function createSession(game) {
       pitch = state[7]
     }
     if (sameLife && distance(before, state) < TELEPORT) {
-      const [from, to] = [poseOf(before), poseOf(state)]
+      const [from, to] = [poseOf(before, wasAboard), poseOf(state, wasAboard)]
       previous = previous.map((value, i) => value + to[i] - from[i])
       error = error.map((value, i) => value + from[i] - to[i])
+      if (aboard !== wasAboard) previous[0] += (aboard ? -1 : 1) * state[TRAIN]
     } else {
-      previous = poseOf(state)
+      previous = poseOf(state, aboard)
+      shownX = NaN
       error = [0, 0, 0, 0]
       stair = 0
     }
@@ -322,7 +332,7 @@ export function createSession(game) {
     floats(playersAt, players.length).set(players)
     floats(targetsAt, targets.length).set(targets)
     game.fps_trace(state[0], state[1] + eyeHeight(state[16]), state[2], state[6], state[7], state[19], slot,
-      playersAt, players.length, targetsAt, targets.length, eventAt, EVENT_FLOATS)
+      playersAt, players.length, targetsAt, targets.length, game.fps_train(shownTick), eventAt, EVENT_FLOATS)
     const event = new Float32Array(EVENT_FLOATS + 1)
     event.set(floats(eventAt, EVENT_FLOATS))
     if (event[0] > 2) event[0] = 9
@@ -333,19 +343,21 @@ export function createSession(game) {
   function runSteps(keys, seconds, world) {
     const shots = []
     const steps = []
+    const train = game.fps_train(shownTick)
     if (isAlive()) latched |= keys & (JUMP | FIRE | RELOAD)
     else keys = latched = 0
     time = Math.min(time + seconds, MAX_FRAME)
     while (time >= STEP) {
       time -= STEP
       // Dead players send no look, so the one they respawn with survives.
-      const step = { keys: keys | latched, yaw: isAlive() ? yaw : NaN, pitch: isAlive() ? pitch : NaN }
+      const step = { keys: keys | latched, yaw: isAlive() ? yaw : NaN, pitch: isAlive() ? pitch : NaN, train }
       latched = 0
       steps.push(step)
-      previous = poseOf(state)
+      const before = state
       const walking = state[8] === 1
-      const fired = game.fps_step(fighter, step.keys, step.yaw, step.pitch)
+      const fired = game.fps_step(fighter, step.keys, step.yaw, step.pitch, step.train)
       readState()
+      previous = poseOf(before, aboard)
       const rise = state[1] - previous[1]
       // Landing on a stair can also lift the feet.
       if (state[8] === 1 && (rise > 0 || walking && rise)) {
@@ -396,6 +408,8 @@ export function createSession(game) {
       players: new Float32Array(PLAYERS * PLAYER_FLOATS),
       targets: new Float32Array(TARGETS * TARGET_FLOATS),
       pickups: new Float32Array(PICKUPS * PICKUP_FLOATS),
+      train: NaN,
+      aboard: false,
       events: [],
     }
   }
@@ -412,6 +426,7 @@ export function createSession(game) {
     const latest = snapshots.at(-1)
     // After a long gap (a background tab) nobody wants all the noise that was missed.
     if (seconds > 1) for (const snapshot of snapshots) snapshot.events = []
+    const wasAboard = aboard
     if (latest !== corrected) correct(latest)
     updateRoster(latest)
 
@@ -421,8 +436,14 @@ export function createSession(game) {
     const world = interpolate()
     events.push(...runSteps(keys, seconds, world))
 
-    const now = poseOf(state)
-    const [x, y, z, crouch] = previous.map((from, i) => lerp(from, now[i], time / STEP) + error[i])
+    // Where its front is. The server moves passengers, kills and stops shots with the one that is shown.
+    const train = game.fps_train(shownTick)
+    const now = poseOf(state, aboard)
+    const place = () => previous.map((from, i) => lerp(from, now[i], time / STEP) + error[i] + (aboard && !i ? train : 0))
+    // Steps lag a little behind the train that is drawn: glide over that when it takes me up or lets me go.
+    if (aboard !== wasAboard && Math.abs(shownX - place()[0]) < TELEPORT) error[0] += shownX - place()[0]
+    const [x, y, z, crouch] = place()
+    shownX = x
     error = error.map((e) => e * Math.exp(-SMOOTHING * seconds))
     stair *= Math.exp(-STAIR_SMOOTHING * seconds)
     const mine = slot * PLAYER_FLOATS
@@ -441,6 +462,8 @@ export function createSession(game) {
       ...world,
       // The shown snapshot, so a rifle goes when the delayed figure reaches it.
       pickups: snapshots[0].pickups,
+      train,
+      aboard,
       events,
     }
   }

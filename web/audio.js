@@ -1,12 +1,16 @@
 // Short synthesized sounds, one set per game event.
 
 import { PLAYER_FLOATS } from './net.js'
+import { TRACK_Z, TRAIN_LENGTH } from './render.js'
 
 const VOLUME = 0.5
+const HORN_AT = -105 // where the front of the train is when it blows: about 3 s before the arena
 const SNIPER = 19 // in a player record: more than 0 while holding a sniper
 
 export function createAudio() {
   let context, master, noise
+  let rumble // of the train, always running, mostly silent
+  let lastTrain = NaN
   let muted = false
   let volume = 1 // of VOLUME, from the settings
   // Sounds made while the browser holds the context back would all play at once later.
@@ -25,6 +29,29 @@ export function createAudio() {
     noise = context.createBuffer(1, context.sampleRate / 5, context.sampleRate)
     const samples = noise.getChannelData(0)
     for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+  }
+
+  function createRumble() {
+    const source = context.createBufferSource()
+    source.buffer = noise
+    source.loop = true
+    source.playbackRate.value = 0.45 // the loop is short enough to hear, like wheels over joints
+    const filter = context.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.value = 260
+    const gain = context.createGain()
+    gain.gain.value = 0
+    const panner = context.createStereoPanner()
+    source.connect(filter).connect(gain).connect(panner).connect(master)
+    source.start()
+    return { gain: gain.gain, pan: panner.pan }
+  }
+
+  function horn(output) {
+    for (const pitch of [277, 349, 440]) {
+      tone(output, 'sawtooth', pitch, pitch * 0.985, 0.16, 0.5, 0.05)
+      setTimeout(() => { if (isRunning()) tone(output, 'sawtooth', pitch, pitch * 0.97, 0.16, 1.5, 0.05) }, 600)
+    }
   }
 
   // Plays a source through a gain that rises for "attack" seconds and then dies away.
@@ -139,6 +166,11 @@ export function createAudio() {
         }
         return
       }
+      // The train's work.
+      if (kind === 7 && shooter < 0) {
+        if (victim === slot) die()
+        else burst(placed(x, z, view))
+      }
       if (shooter < 0) return
 
       if (shooter === slot) {
@@ -156,6 +188,21 @@ export function createAudio() {
       if (kind === 6 && victim === slot) hurt()
       else if (kind === 7 && victim === slot) die()
       else if (kind === 4 || kind === 7) burst(placed(x, z, view))
+    },
+    // Every frame: the train rumbles from its nearest point, and blows its horn before it comes.
+    train({ train, view, aboard }) {
+      const came = lastTrain < HORN_AT && train >= HORN_AT && train < HORN_AT + 30
+      lastTrain = train
+      if (!isRunning()) return
+      rumble ??= createRumble()
+      const x = Math.max(train - TRAIN_LENGTH, Math.min(train, view[0]))
+      const [dx, dz] = [x - view[0], TRACK_Z - view[2]]
+      const distance = Math.hypot(dx, dz)
+      const loud = distance < 150 ? (aboard ? 0.35 : 1) / (1 + (distance / 12) ** 2) : 0
+      rumble.gain.setTargetAtTime(loud, context.currentTime, 0.05)
+      rumble.pan.setTargetAtTime(distance < 150 ? 0.8 * (dx * Math.cos(view[3]) - dz * Math.sin(view[3])) / Math.max(distance, 3) : 0, context.currentTime, 0.05)
+      // From the edge of the arena, or nobody would hear it.
+      if (came) horn(placed(Math.max(-60, Math.min(view[0], -20)), TRACK_Z, view))
     },
     heal() {
       if (isRunning()) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)

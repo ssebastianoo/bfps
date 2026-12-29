@@ -21,7 +21,7 @@ pub const PLAYER_HEIGHT: f32 = 1.8
 pub const CROUCH_DROP: f32 = 0.6
 pub const PLAYER_RADIUS: f32 = 0.35
 pub const PLAYER_HEALTH: f32 = 100.0
-pub const PLAYER_FLOATS: u64 = 20
+pub const PLAYER_FLOATS: u64 = 21
 
 const WALK_SPEED: f32 = 4.5
 const SPRINT_SPEED: f32 = 7.5
@@ -36,11 +36,11 @@ const GRAVITY: f32 = 14.0
 const PITCH_LIMIT: f32 = 1.55
 const TAU: f32 = 6.2831855
 /// Rounding slack: a box this far into a face still counts as touching it.
-const SKIN: f32 = 0.001
+pub const SKIN: f32 = 0.001
 const FOV_Y: f32 = 1.2217305
 
 /// `pos` is the point between the feet. Yaw 0 looks down -Z; positive yaw turns left.
-/// The fields are the PLAYER record's 20 floats, in order. An unused slot is all zero.
+/// The fields are the PLAYER record's 21 floats, in order. An unused slot is all zero.
 @repr(C)
 @derive(Copy)
 pub struct Player {
@@ -64,6 +64,8 @@ pub struct Player {
     pub reload_in: f32
     /// Seconds of sniper rifle left; 0 with the normal gun.
     pub sniper: f32
+    /// Where the front of the train was in the last step. While it carries the player, `vel` is relative to it.
+    pub train: f32
 }
 
 pub const NO_PLAYER: Player = Player {
@@ -83,6 +85,7 @@ pub const NO_PLAYER: Player = Player {
     ammo: 0.0
     reload_in: 0.0
     sniper: 0.0
+    train: 0.0
 }
 
 /// NaN and infinities become 0, so they can't spread through the state.
@@ -109,6 +112,7 @@ pub fn Player.read(from: [f32], at: u64) -> Player {
         ammo: finite(from[at + 17])
         reload_in: finite(from[at + 18])
         sniper: finite(from[at + 19])
+        train: finite(from[at + 20])
     }
 }
 
@@ -129,6 +133,7 @@ pub fn Player.write(p: Player, mut out: [f32], at: u64) {
     out[at + 17] = p.ammo
     out[at + 18] = p.reload_in
     out[at + 19] = p.sniper
+    out[at + 20] = p.train
 }
 
 pub fn put_vec(mut out: [f32], at: u64, v: math.Vec3) {
@@ -191,7 +196,7 @@ fn Player.duck(mut p: Player, down: bool) {
         p.crouch = std.f32.min(p.crouch + change, 1.0)
     } else if p.crouch > 0.0 {
         let want = std.f32.min(change, p.crouch) * CROUCH_DROP
-        let rise = travel(body_at(p.pos, p.crouch), 1, want)
+        let rise = p.travel(p.pos, 1, want)
         p.crouch = if rise < want { p.crouch - rise / CROUCH_DROP } else { std.f32.max(p.crouch - change, 0.0) }
         p.crouch = std.f32.min(p.crouch, 1.0)
     }
@@ -208,24 +213,25 @@ fn Player.walk(mut p: Player, keys: u32, dt: f32) {
         p.grounded = 0.0
     }
     let walking = p.grounded != 0.0
+    let aboard = p.is_aboard()
     p.vel.y -= GRAVITY * dt
     let from = p.pos
     // One axis at a time, stopping only the blocked one, so walls slide.
     let want = p.vel.scale(dt)
-    let x = travel(body_at(p.pos, p.crouch), 0, want.x)
+    let x = p.travel(p.pos, 0, want.x)
     p.pos.x += x
-    let z = travel(body_at(p.pos, p.crouch), 2, want.z)
+    let z = p.travel(p.pos, 2, want.z)
     p.pos.z += z
     if walking && (x != want.x || z != want.z) {
         // Something is in the way: the same move from a step higher, if that gets further.
         let over = from
-        let up = travel(body_at(over, p.crouch), 1, STEP_HEIGHT)
+        let up = p.travel(over, 1, STEP_HEIGHT)
         over.y += up
-        let over_x = travel(body_at(over, p.crouch), 0, want.x)
+        let over_x = p.travel(over, 0, want.x)
         over.x += over_x
-        let over_z = travel(body_at(over, p.crouch), 2, want.z)
+        let over_z = p.travel(over, 2, want.z)
         over.z += over_z
-        let down = travel(body_at(over, p.crouch), 1, -up)
+        let down = p.travel(over, 1, -up)
         if over_x * over_x + over_z * over_z > x * x + z * z {
             over.y += down
             p.pos = over
@@ -235,48 +241,65 @@ fn Player.walk(mut p: Player, keys: u32, dt: f32) {
     }
     if x != want.x { p.vel.x = 0.0 }
     if z != want.z { p.vel.z = 0.0 }
-    let y = travel(body_at(p.pos, p.crouch), 1, want.y)
+    let y = p.travel(p.pos, 1, want.y)
     p.pos.y += y
     p.grounded = if y > want.y { 1.0 } else { 0.0 }
     if y != want.y { p.vel.y = 0.0 }
     if walking && p.grounded == 0.0 {
         // Feet follow a step down instead of flying off its edge.
-        let down = travel(body_at(p.pos, p.crouch), 1, -STEP_HEIGHT)
+        let down = p.travel(p.pos, 1, -STEP_HEIGHT)
         if down > -STEP_HEIGHT {
             p.pos.y += down
             p.vel.y = 0.0
             p.grounded = 1.0
         }
     }
+    // Getting off keeps the train's speed. Getting on takes it at once, or the wagon would slip away underfoot.
+    if aboard != p.is_aboard() { p.vel.x = if aboard { p.vel.x + TRAIN_SPEED } else { 0.0 } }
 }
 
-/// How much of the move `d` along axis `i` the body can make before it touches something.
-fn travel(body: Block, i: u64, d: f32) -> f32 {
-    let j = (i + 1) % 3
-    let k = (i + 2) % 3
-    let move_by = std.f32.clamp(d, BOUNDS.min[i] - body.min[i], BOUNDS.max[i] - body.max[i])
-    for b in BLOCKS {
-        let beside = body.max[j] <= b.min[j] + SKIN || body.min[j] >= b.max[j] - SKIN
-            || body.max[k] <= b.min[k] + SKIN || body.min[k] >= b.max[k] - SKIN
-        if !beside {
-            let ahead = b.min[i] - body.max[i]
-            let behind = b.max[i] - body.min[i]
-            if d > 0.0 && ahead >= -SKIN { move_by = std.f32.min(move_by, ahead) }
-            if d < 0.0 && behind <= SKIN { move_by = std.f32.max(move_by, behind) }
-        }
+/// How much of the move `d` along axis `i` the body can make from `from` before it touches something.
+fn Player.travel(p: Player, from: math.Vec3, i: u64, d: f32) -> f32 {
+    let body = body_at(from, p.crouch)
+    // The train takes whoever is aboard out of the arena and back in.
+    let move_by = if i == 0 && body.is_aboard(p.train) { d } else {
+        std.f32.clamp(d, BOUNDS.min[i] - body.min[i], BOUNDS.max[i] - body.max[i])
+    }
+    for b in BLOCKS { move_by = body.stop(b, i, d, move_by) }
+    if is_on_track(from) {
+        for n in 0..TRAIN_PARTS { move_by = body.stop(train_part(p.train, n), i, d, move_by) }
     }
     move_by
 }
 
-/// One step of movement and weapon with this look. Returns whether the gun fired.
-pub fn Player.step(mut p: Player, keys: u32, yaw: f32, pitch: f32) -> bool {
+/// What `b` leaves of `move_by`, a part of the move `d` along axis `i`.
+fn Block.stop(body: Block, b: Block, i: u64, d: f32, move_by: f32) -> f32 {
+    let j = (i + 1) % 3
+    let k = (i + 2) % 3
+    let beside = body.max[j] <= b.min[j] + SKIN || body.min[j] >= b.max[j] - SKIN
+        || body.max[k] <= b.min[k] + SKIN || body.min[k] >= b.max[k] - SKIN
+    if beside { return move_by }
+    let ahead = b.min[i] - body.max[i]
+    let behind = b.max[i] - body.min[i]
+    if d > 0.0 && ahead >= -SKIN { return std.f32.min(move_by, ahead) }
+    if d < 0.0 && behind <= SKIN { return std.f32.max(move_by, behind) }
+    move_by
+}
+
+/// One step of movement and weapon with this look and the front of the train at `train`. Returns whether the gun fired.
+pub fn Player.step(mut p: Player, keys: u32, yaw: f32, pitch: f32, train: f32) -> bool {
     if !p.is_alive() { return false }
     if std.f32.is_finite(yaw) && std.f32.is_finite(pitch) {
         p.yaw = wrap_yaw(yaw)
         p.pitch = clamp_pitch(pitch)
     }
+    // Under the train nothing more happens; the server has the verdict.
+    if !p.ride(train) { return false }
     p.duck(keys & KEY_CROUCH != 0)
-    for i in 0..2u64 { p.walk(keys, STEP_SECONDS / 2.0) }
+    for i in 0..2u64 {
+        p.walk(keys, STEP_SECONDS / 2.0)
+        if p.is_run_over() { return false }
+    }
     p.trigger(keys & KEY_FIRE != 0, keys & KEY_RELOAD != 0)
 }
 

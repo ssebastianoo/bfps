@@ -60,6 +60,7 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 - **drops heal.** three hits burst a red drop and give you 30 health. they do not count for the score.
 - **kills heal too**, by 10.
 - **snipers lie around.** walk over one to take it. it lasts a minute: five rounds, one a second. a head shot kills, the body takes 75, one shot bursts a drop, and aiming zooms in further.
+- **mind the train.** once a minute it crosses the arena in front of the house, horn first. it kills whoever is in its way, but the wagons are empty: jump in through a side door and ride. stay aboard at the edge and it brings you back in on the other side; get off out there and you die.
 - **three seconds** after dying you are back, away from the others.
 - **blocks stop shots.** crouching makes you smaller, and slow.
 - **the menu does not pause.** you can still be shot.
@@ -118,6 +119,7 @@ this needs https, or localhost.
 | `src/player.blood` | movement, collision and camera |
 | `src/weapon.blood` | shooting, reloading, what a shot hits and how hard |
 | `src/targets.blood` | floating drops |
+| `src/train.blood` | the train: when it comes, its wagons, whom it carries and whom it hits |
 | `src/match.blood` | the match: players, damage, respawning, scores |
 | `src/exports.blood` | functions the page calls |
 | `src/game_tests.blood` | tests |

@@ -1,13 +1,20 @@
 namespace blood_fps
 
 fn run(mut p: Player, keys: u32, steps: u64) {
-    for i in 0..steps { p.step(keys, p.yaw, p.pitch) }
+    for i in 0..steps { p.step(keys, p.yaw, p.pitch, NO_TRAIN) }
 }
 
 fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
 
 fn player_at(x: f32, y: f32, z: f32) -> Player {
-    Player { pos: math.Vec3.new(x, y, z), grounded: 1.0, health: PLAYER_HEALTH, active: 1.0, ammo: MAGAZINE, ..NO_PLAYER }
+    Player { pos: math.Vec3.new(x, y, z), grounded: 1.0, health: PLAYER_HEALTH, active: 1.0, ammo: MAGAZINE, train: TRAIN_AWAY, ..NO_PLAYER }
+}
+
+/// The tick a page shows that is `rewind` seconds behind.
+fn shown(m: Match, rewind: f32) -> f64 { m.ticks.to_f64() - (rewind * 60.0).to_f64() }
+
+fn Match.play(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, rewind: f32) -> Option<Shot> {
+    m.input(slot, keys, yaw, pitch, shown(m, rewind))
 }
 
 fn floats(n: u64) -> Vec<f32> { [0.0f32 for i in 0..n] }
@@ -73,7 +80,7 @@ fn fire(mut m: Match, slot: u64, yaw: f32, rewind: f32) -> Event {
     m.event_count = 0
     m.players[slot].cooldown = 0.0
     m.players[slot].ammo = MAGAZINE
-    m.input(slot, KEY_FIRE, yaw, 0.0, rewind)
+    m.play(slot, KEY_FIRE, yaw, 0.0, rewind)
     assert m.event_count == 1
     m.events[0]
 }
@@ -155,11 +162,11 @@ test "the head bumps into a slab" {
 
 test "the look is wrapped, clamped and ignores bad numbers" {
     let p = player_at(0.0, 0.0, 14.0)
-    p.step(0, -1.0, 9.0)
+    p.step(0, -1.0, 9.0, NO_TRAIN)
     assert near(p.yaw, TAU - 1.0) && p.pitch == PITCH_LIMIT
-    p.step(0, 0.5, 0.25)
-    p.step(0, std.f32.NAN, 0.0)
-    p.step(0, 0.0, std.f32.INFINITY)
+    p.step(0, 0.5, 0.25, NO_TRAIN)
+    p.step(0, std.f32.NAN, 0.0, NO_TRAIN)
+    p.step(0, 0.0, std.f32.INFINITY, NO_TRAIN)
     assert p.yaw == 0.5 && p.pitch == 0.25
     for y in [1.0e30f32, -1.0e30, -1.0e-9, std.f32.MAX] {
         let once = wrap_yaw(y)
@@ -278,10 +285,10 @@ test "zooming in makes things bigger around the middle of the screen" {
 
 test "blocks hide points behind them" {
     let a = math.Vec3.new(-12.3, 1.7, 0.0)
-    assert !is_clear(a, math.Vec3.new(-12.3, 1.7, -12.0))
-    assert is_clear(a, math.Vec3.new(-12.3, 1.7, -7.0))
-    assert is_clear(a, math.Vec3.new(-10.0, 1.7, -12.0))
-    assert is_clear(a, a)
+    assert !is_clear(a, math.Vec3.new(-12.3, 1.7, -12.0), std.f32.NAN)
+    assert is_clear(a, math.Vec3.new(-12.3, 1.7, -7.0), std.f32.NAN)
+    assert is_clear(a, math.Vec3.new(-10.0, 1.7, -12.0), std.f32.NAN)
+    assert is_clear(a, a, std.f32.NAN)
 }
 
 test "a record survives a round trip" (seed: u64, mut random: std.Tape) {
@@ -305,13 +312,13 @@ test "prediction equals the server's step" (seed: u64, mut random: std.Tape) {
         let yaw = random.pick(2000).to_f32() / 100.0 - 10.0
         let pitch = random.pick(400).to_f32() / 100.0 - 2.0
         m.event_count = 0
-        m.input(4, keys, yaw, pitch, 0.1)
+        m.play(4, keys, yaw, pitch, 0.1)
         // The client restarts from a snapshot now and then.
         if random.pick(10) == 0 {
             mine.write(mut record, 0)
             mine = Player.read(record, 0)
         }
-        let fired = mine.step(keys, yaw, pitch)
+        let fired = mine.step(keys, yaw, pitch, train_front(shown(m, 0.1)))
         if fired { shots += 1 }
         assert fired == (m.event_count == 1)
         m.event_count = 0
@@ -338,7 +345,7 @@ test "held fire shoots 8 times a second, one event each" {
     for i in 0..600u64 {
         m.event_count = 0
         m.players[0].ammo = MAGAZINE
-        m.input(0, KEY_FIRE, 1.0, 1.0, 0.0)
+        m.play(0, KEY_FIRE, 1.0, 1.0, 0.0)
         assert m.event_count <= 1
         if i == 0 { assert m.event_count == 1 && m.events[0].kind == EVENT_MISS }
         shots += m.event_count.to_u64()
@@ -348,20 +355,20 @@ test "held fire shoots 8 times a second, one event each" {
 
 test "a click fires at once only when the gun is ready" {
     let p = player_at(0.0, 0.0, 14.0)
-    assert p.step(KEY_FIRE, 0.0, 0.0)
-    for i in 0..6u64 { assert !p.step(KEY_FIRE, 0.0, 0.0) }
+    assert p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN)
+    for i in 0..6u64 { assert !p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) }
     // Waiting longer saves nothing up.
     run(mut p, 0, 100)
     assert p.cooldown == 0.0
-    assert p.step(KEY_FIRE, 0.0, 0.0)
-    for i in 0..6u64 { assert !p.step(KEY_FIRE, 0.0, 0.0) }
+    assert p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN)
+    for i in 0..6u64 { assert !p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) }
 }
 
 test "shots at the ground and the sky" {
     let m = duel()
-    m.input(0, KEY_FIRE, 1.0, -1.0, 0.0)
+    m.play(0, KEY_FIRE, 1.0, -1.0, 0.0)
     m.players[0].cooldown = 0.0
-    m.input(0, KEY_FIRE, 1.0, 1.0, 0.0)
+    m.play(0, KEY_FIRE, 1.0, 1.0, 0.0)
     let ground = m.events[0]
     assert ground.kind == EVENT_WORLD && near(ground.position.y, 0.0) && ground.normal == math.Vec3.Y
     let sky = m.events[1]
@@ -375,7 +382,7 @@ fn damage_at(distance: f32, height: f32, crouch: f32) -> f32 {
     place(mut m, 0, 50.0, 55.0)
     place(mut m, 1, 50.0, 55.0 - distance)
     m.players[1].crouch = crouch
-    m.input(0, KEY_FIRE, 0.0, std.f32.atan2(height - EYE_HEIGHT, distance), 0.0)
+    m.play(0, KEY_FIRE, 0.0, std.f32.atan2(height - EYE_HEIGHT, distance), 0.0)
     PLAYER_HEALTH - m.players[1].health
 }
 
@@ -391,7 +398,7 @@ test "the head takes 35, the body 20 and the legs 5" {
     // From right above.
     let m = duel()
     m.players[0].pos = math.Vec3.new(0.0, 3.0, 9.1)
-    m.input(0, KEY_FIRE, 0.0, -1.55, 0.0)
+    m.play(0, KEY_FIRE, 0.0, -1.55, 0.0)
     assert m.players[1].health == 65.0
 }
 
@@ -411,11 +418,11 @@ test "20 shots empty the magazine, and the next try reloads" {
     let p = player_at(0.0, 0.0, 14.0)
     let shots: u64 = 0
     while p.reload_in == 0.0 && shots <= 20 {
-        if p.step(KEY_FIRE, 0.0, 0.0) { shots += 1 }
+        if p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) { shots += 1 }
     }
     assert shots == 20 && p.ammo == 0.0
     let steps: u64 = 0
-    while !p.step(KEY_FIRE, 0.0, 0.0) && steps < 200 { steps += 1 }
+    while !p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) && steps < 200 { steps += 1 }
     assert steps >= 89 && steps <= 91 && p.ammo == 19.0
 }
 
@@ -430,7 +437,7 @@ test "an empty magazine waits for a shot or the reload key" {
     // A full one is not reloaded; a started one is, between shots too.
     run(mut p, KEY_RELOAD, 1)
     assert p.reload_in == 0.0
-    assert p.step(KEY_FIRE, 0.0, 0.0)
+    assert p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN)
     run(mut p, KEY_RELOAD, 1)
     assert p.reload_in == RELOAD_SECONDS && p.ammo == 19.0
     // Holding the key does not start over.
@@ -466,7 +473,7 @@ test "a shot over a crouched head misses, and hits the same player standing" {
     m.players[1].crouch = 1.0
     m.players[0].cooldown = 0.0
     m.event_count = 0
-    m.input(0, KEY_FIRE | KEY_CROUCH, 0.0, 0.0, 0.0)
+    m.play(0, KEY_FIRE | KEY_CROUCH, 0.0, 0.0, 0.0)
     assert m.events[0].victim == 1.0 && near(m.events[0].position.y, 1.1)
 }
 
@@ -525,7 +532,7 @@ test "nobody hits themselves" {
     for i in 0..40u64 {
         m.players[0].cooldown = 0.0
         m.players[0].ammo = MAGAZINE
-        m.input(0, KEY_FIRE | KEY_BACK, i.to_f32(), -1.5, i.to_f32() / 100.0)
+        m.play(0, KEY_FIRE | KEY_BACK, i.to_f32(), -1.5, i.to_f32() / 100.0)
         m.tick()
     }
     assert m.players[0].health == PLAYER_HEALTH && m.event_count == 40
@@ -595,7 +602,7 @@ test "the dead can't move, look, shoot or be hit" {
     kill_second(mut m)
     let before = m.players[1]
     m.event_count = 0
-    for i in 0..30u64 { m.input(1, 511, 2.0, 1.0, 0.0) }
+    for i in 0..30u64 { m.play(1, 511, 2.0, 1.0, 0.0) }
     let after = m.players[1]
     assert m.event_count == 0 && after.pos == before.pos && after.yaw == before.yaw && after.pitch == before.pitch
     // Not even where they stood while alive.
@@ -652,7 +659,7 @@ test "50 players spawn, shoot, die and come back all at once" {
     assert m.event_count == 50
     for n in 0..30u64 {
         m.event_count = 0
-        for i in 0..MAX_PLAYERS { m.input(i, KEY_FIRE | KEY_FORWARD, i.to_f32(), 0.0, 0.1) }
+        for i in 0..MAX_PLAYERS { m.play(i, KEY_FIRE | KEY_FORWARD, i.to_f32(), 0.0, 0.1) }
         // Everybody's first shot is in step.
         if n == 0 { assert m.event_count == 50 }
         m.tick()
@@ -693,20 +700,20 @@ test "bad numbers and slots are harmless" {
     let m = duel()
     m.join(MAX_PLAYERS)
     m.leave(4000000000)
-    m.input(MAX_PLAYERS, 255, 0.0, 0.0, 0.0)
-    m.input(9, 255, 0.0, 0.0, 0.0)
+    m.play(MAX_PLAYERS, 255, 0.0, 0.0, 0.0)
+    m.play(9, 255, 0.0, 0.0, 0.0)
     assert m.event_count == 0
     for x in bad {
         for y in bad {
             m.players[0].cooldown = 0.0
-            m.input(0, 0xffffffff, x, y, x)
+            m.play(0, 0xffffffff, x, y, x)
             m.tick()
             assert !is_stuck(m.players[0])
             let record: Vec<f32> = [x for i in 0..PLAYER_FLOATS]
             let p = Player.read(record, 0)
             p.health = 100.0
             p.active = 1.0
-            for i in 0..5u64 { p.step(255, y, x) }
+            for i in 0..5u64 { p.step(255, y, x, NO_TRAIN) }
             let out = floats(PLAYER_FLOATS)
             p.write(mut out, 0)
             for v in out { assert std.f32.is_finite(v) }
@@ -778,7 +785,7 @@ test "the client's trace agrees with the server's shot" (seed: u64, mut random: 
             let yaw = wrap_yaw(std.f32.atan2(-to.x, -to.z))
             let bodies = [NO_BODY; 60]
             read_bodies(player_records(m), target_records(m), mut bodies)
-            let guess = trace(p.eye(), look_dir(yaw, 0.0), RANGE, slot, bodies)
+            let guess = trace(p.eye(), look_dir(yaw, 0.0), RANGE, slot, bodies, m.train_ago(0.0))
             let real = fire(mut m, slot, yaw, 0.0)
             assert real.position.distance(guess.position) < 0.05
             assert real.victim == guess.victim && real.target == guess.target
@@ -794,7 +801,7 @@ fn follow(mut p: Player, keys: u32, way: [[f32; 2]]) {
     for to in way {
         let steps: u64 = 0
         while steps < 600 && (p.pos.x - to[0]).abs() + (p.pos.z - to[1]).abs() > 0.2 {
-            p.step(KEY_FORWARD | keys, wrap_yaw(std.f32.atan2(p.pos.x - to[0], p.pos.z - to[1])), 0.0)
+            p.step(KEY_FORWARD | keys, wrap_yaw(std.f32.atan2(p.pos.x - to[0], p.pos.z - to[1])), 0.0, NO_TRAIN)
             assert p.grounded == 1.0 && !is_stuck(p)
             steps += 1
         }
@@ -978,7 +985,7 @@ test "walking over a pickup gives a loaded sniper rifle" {
     let steps: u64 = 0
     while m.pickups[0].present && steps < 120 {
         m.event_count = 0
-        m.input(0, KEY_FORWARD, 0.0, 0.0, 0.0)
+        m.play(0, KEY_FORWARD, 0.0, 0.0, 0.0)
         m.tick()
         steps += 1
     }
@@ -1017,10 +1024,10 @@ test "nobody holding one, dead, or out of reach takes a pickup" {
 test "the sniper rifle lasts 60 s, then the normal gun is back, loaded" {
     let p = player_at(0.0, 0.0, 14.0)
     p.take_sniper()
-    assert p.step(KEY_FIRE, 0.0, 0.0) && p.ammo == 4.0
+    assert p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) && p.ammo == 4.0
     let steps: u64 = 1
     while p.has_sniper() && steps < 5000 {
-        p.step(0, 0.0, 0.0)
+        p.step(0, 0.0, 0.0, NO_TRAIN)
         steps += 1
     }
     assert steps >= 3599 && steps <= 3601
@@ -1035,9 +1042,9 @@ test "the sniper rifle lasts 60 s, then the normal gun is back, loaded" {
     assert p.sniper == 0.0 && p.ammo == MAGAZINE && p.reload_in == 0.0
     p.take_sniper()
     p.sniper = 0.1
-    assert p.step(KEY_FIRE, 0.0, 0.0)
+    assert p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN)
     run(mut p, 0, 6)
-    assert p.sniper == 0.0 && p.cooldown == 0.0 && p.step(KEY_FIRE, 0.0, 0.0)
+    assert p.sniper == 0.0 && p.cooldown == 0.0 && p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN)
 }
 
 test "the sniper rifle shoots every 1.0 s, 5 to a magazine, and reloads in 2.5 s" {
@@ -1047,7 +1054,7 @@ test "the sniper rifle shoots every 1.0 s, 5 to a magazine, and reloads in 2.5 s
     let steps: u64 = 0
     let last: u64 = 0
     while p.reload_in == 0.0 && steps < 1000 {
-        if p.step(KEY_FIRE, 0.0, 0.0) {
+        if p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) {
             if shots > 0 { assert steps - last >= 59 && steps - last <= 61 }
             shots += 1
             last = steps
@@ -1056,7 +1063,7 @@ test "the sniper rifle shoots every 1.0 s, 5 to a magazine, and reloads in 2.5 s
     }
     assert shots == 5 && p.ammo == 0.0 && p.reload_in == SNIPER_RELOAD_SECONDS
     let wait: u64 = 0
-    while !p.step(KEY_FIRE, 0.0, 0.0) && wait < 400 { wait += 1 }
+    while !p.step(KEY_FIRE, 0.0, 0.0, NO_TRAIN) && wait < 400 { wait += 1 }
     assert wait >= 149 && wait <= 151 && p.ammo == SNIPER_MAGAZINE - 1.0
 }
 
@@ -1067,7 +1074,7 @@ fn sniper_damage_at(distance: f32, height: f32, crouch: f32) -> f32 {
     place(mut m, 1, 50.0, 55.0 - distance)
     m.players[1].crouch = crouch
     m.players[0].take_sniper()
-    m.input(0, KEY_FIRE, 0.0, std.f32.atan2(height - EYE_HEIGHT, distance), 0.0)
+    m.play(0, KEY_FIRE, 0.0, std.f32.atan2(height - EYE_HEIGHT, distance), 0.0)
     PLAYER_HEALTH - m.players[1].health
 }
 
@@ -1082,20 +1089,20 @@ test "the sniper rifle kills with a head shot, does 75 to the body, 40 to the le
     assert damage_at(130.0, 1.2, 0.0) == 0.0
     let m = duel()
     m.players[0].take_sniper()
-    m.input(0, KEY_FIRE, 0.0, 0.0, 0.0)
+    m.play(0, KEY_FIRE, 0.0, 0.0, 0.0)
     assert m.events[0].kind == EVENT_KILL && m.players[1].health == 0.0 && m.players[0].kills == 1.0
 }
 
 test "the sniper rifle reaches 150 m, on the server and in the client's guess" {
     let m = duel()
     m.players[0].take_sniper()
-    m.input(0, KEY_FIRE, 1.0, 1.0, 0.0)
+    m.play(0, KEY_FIRE, 1.0, 1.0, 0.0)
     let sky = m.events[0]
     assert sky.kind == EVENT_MISS && near(sky.position.distance(m.players[0].eye()), SNIPER_RANGE)
     let eye = m.players[0].eye()
     let out = floats(EVENT_FLOATS)
     for sniper in [0.0f32, 12.0] {
-        export_trace(eye.x, eye.y, eye.z, 1.0, 1.0, sniper, 0, player_records(m), target_records(m), mut out)
+        export_trace(eye.x, eye.y, eye.z, 1.0, 1.0, sniper, 0, player_records(m), target_records(m), std.f32.NAN, mut out)
         let at = math.Vec3.new(out[1], out[2], out[3])
         assert out[0] == EVENT_MISS && near(at.distance(eye), weapon_range(sniper))
     }
@@ -1106,7 +1113,7 @@ test "dying drops the sniper rifle, and a new life starts with the normal gun" {
     let m = duel()
     m.players[0].take_sniper()
     m.players[1].take_sniper()
-    m.input(0, KEY_FIRE, 0.0, 0.0, 0.0)
+    m.play(0, KEY_FIRE, 0.0, 0.0, 0.0)
     assert m.players[1].health == 0.0 && m.players[1].sniper == 0.0 && m.players[0].has_sniper()
     for i in 0..200u64 { m.tick() }
     assert m.players[1].is_alive() && m.players[1].sniper == 0.0 && m.players[1].ammo == MAGAZINE
@@ -1124,12 +1131,12 @@ test "prediction with a sniper rifle equals the server's step, through its end" 
         let yaw = random.pick(2000).to_f32() / 100.0 - 10.0
         let pitch = random.pick(400).to_f32() / 100.0 - 2.0
         m.event_count = 0
-        m.input(0, keys, yaw, pitch, 0.0)
+        m.play(0, keys, yaw, pitch, 0.0)
         if random.pick(10) == 0 {
             mine.write(mut record, 0)
             mine = Player.read(record, 0)
         }
-        let fired = mine.step(keys, yaw, pitch)
+        let fired = mine.step(keys, yaw, pitch, train_front(shown(m, 0.0)))
         if fired { shots += 1 }
         assert fired == (m.event_count == 1)
         m.tick()
@@ -1181,4 +1188,221 @@ test "a taken pickup comes back 20 s later somewhere else" {
     assert steps >= 1199 && steps <= 1202
     assert m.pickups[2].at.distance(old) >= 8.0 && m.pickups[2].at.distance(m.players[0].pos) >= PLAYER_GAP
     assert_pickup_placed(m, 2)
+}
+
+// The train
+
+/// The first tick at which the front of the train is past `x`.
+fn train_tick(x: f32) -> u64 {
+    let tick: u64 = 0
+    while train_front(tick.to_f64()) < x { tick += 1 }
+    tick
+}
+
+/// Puts a player on the floor of the first wagon, in the middle between its doors.
+fn seat(mut m: Match, slot: u64) {
+    let front = m.train_ago(0.0)
+    m.players[slot] = Player { train: front, ..player_at(front - 17.3, TRAIN_FLOOR, TRACK_Z) }
+    m.lives[slot] = m.new_life()
+}
+
+test "the track is clear from edge to edge, also for those on the roofs, and no train appears or ends in sight" {
+    let ground = Block {
+        min: [BOUNDS.min[0], 0.0, TRACK_Z - TRACK_CLEAR]
+        max: [BOUNDS.max[0], TRAIN_HEIGHT + 0.9 + PLAYER_HEIGHT, TRACK_Z + TRACK_CLEAR]
+    }
+    assert !hits_block(ground)
+    assert !is_on_track(SAFE_SPAWN)
+    assert train_front(0.0) < BOUNDS.min[0] - 100.0
+    assert train_part(train_front(TRAIN_TICKS - 1.0), 0).min[0] > BOUNDS.max[0] + 60.0
+    assert train_front(TRAIN_TICKS) == train_front(0.0) && std.f32.is_nan(train_front(std.f64.NAN))
+    // Whole turns of the ground's lines and the sleepers, so that riding on past the end shows no jump.
+    let way = train_front(TRAIN_TICKS - 60.0) + TRAIN_SPEED - train_front(0.0)
+    assert near(way, 420.0)
+}
+
+test "the parts of the train fit its length and leave room to walk through" {
+    assert near(train_part(0.0, 0).min[0], CAR_PITCH - CAR_LENGTH - CAR_PITCH * TRAIN_CARS.to_f32())
+    let last = train_part(0.0, TRAIN_PARTS - 1)
+    assert last.min[0] > train_part(0.0, 0).min[0]
+    let walker = Player { train: 0.0, ..player_at(-57.0, TRAIN_FLOOR, TRACK_Z) }
+    for i in 0..700u64 { walker.step(KEY_FORWARD | KEY_SPRINT, -1.5707964, 0.0, 0.0) }
+    // Through four wagons, up to the engine.
+    assert near(walker.pos.x, -CAR_LENGTH - PLAYER_RADIUS) && walker.pos.y == TRAIN_FLOOR
+}
+
+test "the train kills whoever is in its way, once, and nobody gets the kill" {
+    let m = duel()
+    place(mut m, 0, 0.0, TRACK_Z)
+    place(mut m, 1, 0.0, TRACK_Z - 2.0)
+    m.ticks = train_tick(-1.0)
+    m.play(0, 0, 0.0, 0.0, 0.0)
+    assert m.players[0].is_alive()
+    m.ticks = train_tick(1.0)
+    // Whoever still sees it coming has a moment left.
+    m.play(0, 0, 0.0, 0.0, 0.3)
+    assert m.players[0].is_alive()
+    m.play(0, KEY_FIRE, 0.0, 0.0, 0.0)
+    m.play(1, 0, 0.0, 0.0, 0.0)
+    assert !m.players[0].is_alive() && m.players[0].deaths == 1.0 && m.lives[0] == 0
+    assert m.players[1].is_alive() && m.players[1].kills == 0.0
+    assert m.event_count == 1
+    let e = m.events[0]
+    assert e.kind == EVENT_KILL && e.victim == 0.0 && e.shooter == -1.0
+    for i in 0..60u64 {
+        m.play(0, 0, 0.0, 0.0, 0.0)
+        m.tick()
+    }
+    assert m.event_count == 1 && m.players[0].deaths == 1.0
+}
+
+test "jumping at the engine does not help, nor does an old page" {
+    let m = duel()
+    place(mut m, 0, 0.0, TRACK_Z)
+    place(mut m, 1, 0.0, TRACK_Z)
+    m.ticks = train_tick(-3.0)
+    for i in 0..60u64 {
+        m.play(0, KEY_JUMP, 0.0, 0.0, 0.0)
+        m.input(1, 0, 0.0, 0.0, 0.0)
+        m.tick()
+    }
+    assert !m.players[0].is_alive() && !m.players[1].is_alive()
+}
+
+test "beside the track a player can stand, walk against the train and stay alive" {
+    let m = duel()
+    place(mut m, 0, 0.0, TRACK_Z + 4.0)
+    m.ticks = train_tick(3.0)
+    for i in 0..600u64 {
+        m.play(0, KEY_FORWARD, 0.0, 0.0, 0.0)
+        assert m.players[0].is_alive()
+        if m.train_ago(0.0) < 50.0 { assert m.players[0].pos.z >= TRACK_Z + TRAIN_HALF + PLAYER_RADIUS - 0.01 }
+        m.tick()
+    }
+}
+
+test "a player beside the track jumps into a wagon, rides out of the arena and back in, and gets off" {
+    let m = duel()
+    place(mut m, 0, 0.0, TRACK_Z + 2.0)
+    // The first wagon's door is from 15.8 to 18.8 m behind the front.
+    m.ticks = train_tick(15.0)
+    for i in 0..90u64 {
+        let p = m.players[0]
+        m.play(0, if p.is_aboard() { 0 } else { KEY_FORWARD | KEY_JUMP }, 0.0, 0.0, 0.1)
+        m.tick()
+    }
+    let p = m.players[0]
+    assert p.is_alive() && p.is_aboard() && p.pos.y == TRAIN_FLOOR && p.grounded == 1.0
+    let place_in_it = p.pos.x - p.train
+    let farthest = p.pos.x
+    for i in 0..3600u64 {
+        m.play(0, 0, 0.0, 0.0, 0.1)
+        m.tick()
+        farthest = std.f32.max(farthest, m.players[0].pos.x)
+        assert m.players[0].is_alive() && m.players[0].is_aboard()
+    }
+    assert farthest > 200.0 && near(m.players[0].pos.x, p.pos.x)
+    assert (m.players[0].pos.x - m.players[0].train - place_in_it).abs() < 0.001
+    // Out through the door, with the speed of the train.
+    let steps: u64 = 0
+    while m.players[0].is_aboard() && steps < 200 {
+        m.play(0, KEY_BACK, 0.0, 0.0, 0.1)
+        m.tick()
+        steps += 1
+    }
+    assert steps < 200 && m.players[0].vel.x > TRAIN_SPEED - 0.5
+    for i in 0..60u64 {
+        m.play(0, KEY_BACK, 0.0, 0.0, 0.1)
+        m.tick()
+    }
+    assert m.players[0].is_alive() && m.players[0].pos.y == 0.0 && m.players[0].vel.x < 0.1
+}
+
+test "getting off outside the arena is deadly" {
+    let m = duel()
+    m.ticks = train_tick(BOUNDS.max[0] + 40.0)
+    seat(mut m, 0)
+    seat(mut m, 1)
+    for i in 0..90u64 {
+        m.play(0, KEY_FORWARD, 0.0, 0.0, 0.0)
+        m.play(1, 0, 0.0, 0.0, 0.0)
+        m.tick()
+    }
+    assert !m.players[0].is_alive() && m.players[0].deaths == 1.0 && m.players[1].is_alive()
+}
+
+test "everyone sees a passenger where they are in the wagon, whatever their delay" {
+    let m = duel()
+    m.ticks = train_tick(0.0)
+    seat(mut m, 0)
+    seat(mut m, 1)
+    for i in 0..60u64 {
+        m.play(0, 0, 0.0, 0.0, 0.1)
+        m.play(1, 0, 0.0, 0.0, 0.35)
+        m.tick()
+        for slot in 0..2u64 {
+            assert near(m.body_now(slot).at.x, m.train_ago(0.0) - 17.3)
+            assert near(m.body_ago(slot, 10.5).at.x, m.train_ago(10.5) - 17.3) || i < 12
+        }
+    }
+    // So they can also shoot each other in there.
+    m.players[1].pos.x += 2.0
+    m.play(1, 0, 0.0, 0.0, 0.35)
+    for i in 0..20u64 { m.tick() }
+    let shot = m.play(0, KEY_FIRE, -1.5707964, 0.0, 0.1)
+    assert shot is .Some(s) && s.event.victim == 1.0
+}
+
+test "prediction aboard equals the server's step, and nobody ends up in a wall" (seed: u64) {
+    let random = seed.to_u32()
+    let m = duel()
+    m.ticks = train_tick(-60.0) + between(mut random, 0.0, 400.0).to_u64()
+    seat(mut m, 0)
+    let mine = m.players[0]
+    let keys: u32 = 0
+    let yaw: f32 = 0.0
+    for i in 0..600u64 {
+        if between(mut random, 0.0, 20.0) < 1.0 {
+            keys = between(mut random, 0.0, 256.0).to_u32() & 191
+            yaw = between(mut random, 0.0, 6.28)
+        }
+        let delay = between(mut random, 0.0, 0.35)
+        let front = train_front(shown(m, delay))
+        m.play(0, keys, yaw, 0.0, delay)
+        if !m.players[0].is_alive() { break }
+        mine.step(keys, yaw, 0.0, front)
+        let a = floats(PLAYER_FLOATS)
+        let b = floats(PLAYER_FLOATS)
+        mine.write(mut a, 0)
+        m.players[0].write(mut b, 0)
+        for k in 0..PLAYER_FLOATS { assert a[k].to_bits() == b[k].to_bits() }
+        assert !mine.is_run_over()
+        if mine.pos.x.abs() < 80.0 { assert !is_stuck(mine) }
+        m.tick()
+    }
+}
+
+test "the train stops shots, where the shooter saw it, but not through doors and windows" {
+    let m = duel()
+    place(mut m, 0, 0.0, 26.0)
+    place(mut m, 1, 0.0, 12.0)
+    assert fire(mut m, 0, 0.0, 0.0).victim == 1.0
+    m.players[1].health = PLAYER_HEALTH
+    m.ticks = train_tick(2.0)
+    let e = fire(mut m, 0, 0.0, 0.0)
+    assert e.kind == EVENT_MISS && e.victim == -1.0 && near(e.position.z, TRACK_Z + TRAIN_HALF)
+    let a = math.Vec3.new(0.0, 1.5, 26.0)
+    let b = math.Vec3.new(0.0, 1.5, 12.0)
+    let up = math.Vec3.Y.scale(0.7)
+    // The engine, before and after the train, the first wagon's door, its side, and its window above that.
+    assert !is_clear(a, b, 2.0) && is_clear(a, b, -2.0) && is_clear(a, b, 60.0) && is_clear(a, b, std.f32.NAN)
+    assert is_clear(a, b, 17.3) && !is_clear(a, b, 14.0) && is_clear(a.add(up), b.add(up), 14.0)
+}
+
+test "nobody and nothing appears on the track" (seed: u64) {
+    let m = Match.new(seed.to_u32())
+    for i in 0..MAX_PLAYERS { m.join(i) }
+    for p in m.players { assert !is_on_track(p.pos) }
+    for t in m.targets { assert !is_on_track(t.home) }
+    for k in m.pickups { assert !is_on_track(k.at) }
 }

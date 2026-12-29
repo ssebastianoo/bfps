@@ -1,6 +1,7 @@
-// The minimap: the blocks, drops and snipers around me from above, turned so that ahead is up. Nobody else is on it, on purpose.
+// The minimap: the blocks, the track and its train, drops and snipers around me from above, turned so that ahead is up. Nobody else is on it, on purpose.
 
 import { TARGETS, TARGET_FLOATS } from './net.js'
+import { TRACK_Z, TRAIN_LENGTH } from './render.js'
 
 /** Has to be BOUNDS in src/arena.blood. */
 const HALF = 84
@@ -24,6 +25,13 @@ function drawArena(vertices, vertexCount) {
   ctx.strokeStyle = '#8a8a8a'
   ctx.lineWidth = 2 / DETAIL
   ctx.strokeRect(-HALF, -HALF, 2 * HALF, 2 * HALF)
+  ctx.strokeStyle = '#3a3a3a'
+  for (const side of [-0.9, 0.9]) {
+    ctx.beginPath()
+    ctx.moveTo(-HALF, TRACK_Z + side)
+    ctx.lineTo(HALF, TRACK_Z + side)
+    ctx.stroke()
+  }
   for (let first = 6; first + BLOCK_VERTICES <= vertexCount; first += BLOCK_VERTICES) {
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, top = 0
     for (let v = first; v < first + BLOCK_VERTICES; v++) {
@@ -44,7 +52,7 @@ export function createMinimap(canvas, vertices, vertexCount) {
   let size = 0
 
   // pickups may be missing, from a server without them.
-  return function draw({ view, targets, pickups = [] }) {
+  return function draw({ view, targets, pickups = [], train }) {
     const ratio = devicePixelRatio || 1
     const wanted = Math.round(canvas.clientWidth * ratio)
     if (wanted !== size) canvas.width = canvas.height = size = wanted
@@ -60,6 +68,11 @@ export function createMinimap(canvas, vertices, vertexCount) {
     ctx.translate(-view[0], -view[2])
     ctx.imageSmoothingEnabled = true
     ctx.drawImage(arena, -HALF, -HALF, 2 * HALF, 2 * HALF)
+    const [rear, front] = [train - TRAIN_LENGTH, train].map((x) => Math.max(-HALF, Math.min(HALF, x)))
+    if (front > rear) {
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(rear, TRACK_Z - 1.4, front - rear, 2.8)
+    }
     // Drops are not players: they can be shown.
     ctx.fillStyle = '#dc1f3a'
     for (let i = 0; i < TARGETS; i++) {

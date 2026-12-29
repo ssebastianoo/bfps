@@ -12,8 +12,7 @@ const SPAWN_GAP: f32 = 0.2
 /// Known to be free, for when every random try fails.
 pub const SAFE_SPAWN: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 14.0 }
 
-const STEPS_PER_SECOND: f32 = 60.0
-const MAX_REWIND_STEPS: f32 = 24.0
+const MAX_REWIND_STEPS: f64 = 24.0
 /// The latest tick and the 24 before it: 0.4 s.
 pub const HISTORY: u64 = 25
 pub const MAX_EVENTS: u64 = 128
@@ -80,7 +79,7 @@ fn Match.find_spawn(mut m: Match) -> math.Vec3 {
             box.min[a] -= SPAWN_GAP
             box.max[a] += SPAWN_GAP
         }
-        if at.length() <= SPAWN_REACH && !hits_block(box) {
+        if at.length() <= SPAWN_REACH && !is_on_track(at) && !hits_block(box) {
             let gap = SPAWN_FAR
             for p in m.players {
                 if p.is_alive() { gap = std.f32.min(gap, at.distance(p.pos)) }
@@ -107,6 +106,7 @@ fn Match.spawn(mut m: Match, slot: u64) {
         kills: m.players[slot].kills
         deaths: m.players[slot].deaths
         active: 1.0
+        train: TRAIN_AWAY
         ..NO_PLAYER
     }
     m.lives[slot] = m.new_life()
@@ -132,19 +132,24 @@ pub struct Shot {
     pub seen: [Body; 3]
 }
 
-/// One step for one player; returns the shot if they fired. `rewind` is how long ago the world they aimed at was, in seconds.
-pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, rewind: f32) -> Option<Shot> {
+/// One step for one player; returns the shot if they fired. `shown` is the tick of the world their page showed:
+/// that is the one they aimed at, and the train they ride in or jump away from.
+pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, shown: f64) -> Option<Shot> {
     if slot >= MAX_PLAYERS { return .None }
-    if m.players[slot].step(keys, yaw, pitch) { .Some(m.shoot(slot, rewind)) } else { .None }
+    let now = m.ticks.to_f64()
+    let seen = if std.f64.is_finite(shown) { std.f64.clamp(shown, now - MAX_REWIND_STEPS, now) } else { now }
+    // The page predicts with the same tick, so this must stay exact.
+    let fired = m.players[slot].step(keys, yaw, pitch, train_front(seen))
+    m.run_over(slot)
+    if fired && m.players[slot].is_alive() { .Some(m.shoot(slot, (now - seen).to_f32())) } else { .None }
 }
 
-fn Match.shoot(mut m: Match, slot: u64, rewind: f32) -> Shot {
+fn Match.shoot(mut m: Match, slot: u64, ago: f32) -> Shot {
     let bodies = [NO_BODY; 60]
-    let ago = std.f32.clamp(finite(rewind) * STEPS_PER_SECOND, 0.0, MAX_REWIND_STEPS)
     for i in 0..BODY_COUNT { bodies[i] = m.body_ago(i, ago) }
     let p = m.players[slot]
     let dir = look_dir(p.yaw, p.pitch)
-    let shot = trace(p.eye(), dir, weapon_range(p.sniper), slot, bodies)
+    let shot = trace(p.eye(), dir, weapon_range(p.sniper), slot, bodies, m.train_ago(ago))
     let seen = [NO_BODY; 3]
     if shot.kind == EVENT_HIT {
         shot.kind = m.damage_target(shot.target.to_u64(), p.has_sniper())
@@ -160,9 +165,13 @@ fn Match.shoot(mut m: Match, slot: u64, rewind: f32) -> Shot {
     Shot { event: shot, seen }
 }
 
-fn Match.body_now(m: Match, i: u64) -> Body {
+/// Where body `i` is for everyone else. Each page shows the train of another moment, so whoever rides in it
+/// is put where they would be in the train of this tick.
+pub fn Match.body_now(m: Match, i: u64) -> Body {
     if i < MAX_PLAYERS {
-        return Body { at: m.players[i].pos, crouch: m.players[i].crouch, life: m.lives[i] }
+        let at = m.players[i].pos
+        if m.players[i].is_aboard() { at.x += m.train_ago(0.0) - m.players[i].train }
+        return Body { at, crouch: m.players[i].crouch, life: m.lives[i] }
     }
     Body { at: m.targets[i - MAX_PLAYERS].centre(), crouch: 0.0, life: m.lives[i] }
 }
@@ -205,15 +214,19 @@ fn Match.damage_player(mut m: Match, shooter: u64, victim: u64, damage: f32) -> 
     m.players[victim].flash = 1.0
     m.players[victim].health -= damage
     if m.players[victim].health > 0.0 { return EVENT_WOUND }
+    m.die(victim)
+    m.players[shooter].kills += 1.0
+    m.players[shooter].health = std.f32.min(m.players[shooter].health + KILL_HEALTH, PLAYER_HEALTH)
+    EVENT_KILL
+}
+
+pub fn Match.die(mut m: Match, victim: u64) {
     m.players[victim].health = 0.0
     m.players[victim].vel = math.Vec3.ZERO
     m.players[victim].sniper = 0.0
     m.players[victim].respawn_in = PLAYER_RESPAWN_SECONDS
     m.players[victim].deaths += 1.0
-    m.players[shooter].kills += 1.0
-    m.players[shooter].health = std.f32.min(m.players[shooter].health + KILL_HEALTH, PLAYER_HEALTH)
     m.lives[victim] = 0
-    EVENT_KILL
 }
 
 /// One world step: targets, pickups, flashes and respawns, then everyone's place goes into the history.
@@ -230,6 +243,6 @@ pub fn Match.tick(mut m: Match) {
         }
     }
     let at = m.ticks % HISTORY * BODY_COUNT
-    for i in 0..BODY_COUNT { m.history[at + i] = m.body_now(i) }
     m.ticks += 1
+    for i in 0..BODY_COUNT { m.history[at + i] = m.body_now(i) }
 }

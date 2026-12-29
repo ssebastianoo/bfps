@@ -22,8 +22,8 @@ pub fn export_fighter_get(f: Player, mut out: [f32]) {
 }
 
 @export("fps_step")
-pub fn export_step(mut f: Player, keys: u32, yaw: f32, pitch: f32) -> u32 {
-    if f.step(keys, yaw, pitch) { 1 } else { 0 }
+pub fn export_step(mut f: Player, keys: u32, yaw: f32, pitch: f32, train: f32) -> u32 {
+    if f.step(keys, yaw, pitch, train) { 1 } else { 0 }
 }
 
 @export("fps_camera")
@@ -36,16 +36,40 @@ pub fn export_camera(
 @export("fps_trace")
 pub fn export_trace(
     x: f32, y: f32, z: f32, yaw: f32, pitch: f32, sniper: f32,
-    self_slot: u32, players: [f32], targets: [f32], mut out: [f32],
+    self_slot: u32, players: [f32], targets: [f32], train: f32, mut out: [f32],
 ) {
     if out.len() < EVENT_FLOATS { return }
     let bodies = [NO_BODY; 60]
     read_bodies(players, targets, mut bodies)
     let dir = look_dir(wrap_yaw(finite(yaw)), clamp_pitch(finite(pitch)))
-    trace(finite_vec(x, y, z), dir, weapon_range(finite(sniper)), self_slot.to_u64(), bodies).write(mut out, 0)
+    trace(finite_vec(x, y, z), dir, weapon_range(finite(sniper)), self_slot.to_u64(), bodies, train).write(mut out, 0)
 }
 
 @export("fps_clear")
-pub fn export_clear(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> u32 {
-    if is_clear(finite_vec(ax, ay, az), finite_vec(bx, by, bz)) { 1 } else { 0 }
+pub fn export_clear(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, train: f32) -> u32 {
+    if is_clear(finite_vec(ax, ay, az), finite_vec(bx, by, bz), train) { 1 } else { 0 }
 }
+
+/// Whether the train carries this player.
+@export("fps_aboard")
+pub fn export_aboard(f: Player) -> u32 { if f.is_aboard() { 1 } else { 0 } }
+
+@export("fps_train_floats")
+pub fn export_train_floats() -> u32 { (TRAIN_PARTS * 6).to_u32() }
+
+/// The boxes the train is made of, as six floats each, with its front at 0.
+@export("fps_train_parts")
+pub fn export_train_parts(mut out: [f32]) {
+    if out.len() < TRAIN_PARTS * 6 { return }
+    for i in 0..TRAIN_PARTS {
+        let b = train_part(0.0, i)
+        for k in 0..3u64 {
+            out[i * 6 + k] = b.min[k]
+            out[i * 6 + 3 + k] = b.max[k]
+        }
+    }
+}
+
+/// Where the front of the train is at a server tick.
+@export("fps_train")
+pub fn export_train(tick: f64) -> f32 { train_front(tick) }

@@ -91,7 +91,12 @@ async function start() {
   const arena = alloc(game, arenaFloats * 4)
   const vertexCount = game.fps_arena_mesh(arena, arenaFloats)
   const vertices = floats(arena, arenaFloats).slice()
-  let renderer = createRenderer(canvas, vertices, vertexCount)
+  const trainFloats = game.fps_train_floats()
+  const trainAt = alloc(game, trainFloats * 4)
+  game.fps_train_parts(trainAt, trainFloats)
+  const trainParts = floats(trainAt, trainFloats).slice()
+  game.blood_free(trainAt, trainFloats * 4)
+  let renderer = createRenderer(canvas, vertices, vertexCount, trainParts)
   game.blood_free(arena, arenaFloats * 4)
 
   const camera = alloc(game, 16 * 4)
@@ -431,7 +436,7 @@ async function start() {
   canvas.addEventListener('webglcontextlost', (event) => event.preventDefault())
   canvas.addEventListener('webglcontextrestored', () => {
     try {
-      renderer = createRenderer(canvas, vertices, vertexCount)
+      renderer = createRenderer(canvas, vertices, vertexCount, trainParts)
     } catch (error) {
       // Lost once more on the way: there will be another event.
       if (!canvas.getContext('webgl2').isContextLost()) stop(error)
@@ -507,8 +512,9 @@ async function start() {
       hud.onEvent(event, slot)
       audio.onEvent(event, frame)
     }
+    audio.train(frame)
     hud.update(frame, matrix)
-    renderer.draw({ camera: matrix, view, players, targets, pickups: frame.pickups, slot, seconds, aim })
+    renderer.draw({ camera: matrix, view, players, targets, pickups: frame.pickups, train: frame.train, slot, seconds, aim })
   }
 
   let stopped = false

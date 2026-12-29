@@ -1,0 +1,158 @@
+/// The train that crosses the arena on its track, with wagons to ride in.
+/// Where it is follows from the tick alone, so nothing about it is sent.
+namespace blood_fps
+
+/// The track runs along X, in front of the house.
+pub const TRACK_Z: f32 = 18.0
+/// Nothing appears this close to the middle of the track.
+pub const TRACK_CLEAR: f32 = 2.6
+/// An engine and four wagons.
+pub const TRAIN_CARS: u64 = 5
+pub const CAR_LENGTH: f32 = 11.0
+/// From the front of one car to the front of the next.
+pub const CAR_PITCH: f32 = 11.8
+pub const TRAIN_HALF: f32 = 1.4
+pub const TRAIN_HEIGHT: f32 = 3.3
+/// Of the wagons. A jump gets 0.89 m high.
+pub const TRAIN_FLOOR: f32 = 0.6
+const TRAIN_BACK: f32 = -58.2
+/// One train a minute, slower than a sprint.
+pub const TRAIN_TICKS: f64 = 3600.0
+pub const TRAIN_SPEED: f32 = 7.0
+/// Far enough out that the fog hides how it gets from one end to the other. Its way is a multiple of the 10 m
+/// of the ground's lines and the 1.5 m of the sleepers, so not even those who ride along see it.
+const TRAIN_START: f64 = -190.0
+/// Everything the train does is in whole steps of this, which floats add without rounding:
+/// nobody aboard is ever moved into a wall by it.
+const TRAIN_GRID: f64 = 1024.0
+
+/// For steps in a world without a train.
+pub const NO_TRAIN: f32 = std.f32.NAN
+/// Where the train is for those who have not seen it yet.
+pub const TRAIN_AWAY: f32 = -1000.0
+
+/// One wagon, seen from the bottom of its rear: doors on both sides, windows, and a passage to the next.
+const WAGON: [Block; 19] = [
+    Block { min: [0.0, 3.2, -1.4], max: [11.0, 3.3, 1.4] }, // roof
+    Block { min: [0.0, 0.6, -1.4], max: [0.1, 3.2, -0.6] }, // rear wall
+    Block { min: [0.0, 0.6, 0.6], max: [0.1, 3.2, 1.4] },
+    Block { min: [10.9, 0.6, -1.4], max: [11.0, 3.2, -0.6] }, // front wall
+    Block { min: [10.9, 0.6, 0.6], max: [11.0, 3.2, 1.4] },
+    Block { min: [11.0, 0.6, -1.4], max: [11.8, 3.0, -1.3] }, // passage
+    Block { min: [11.0, 0.6, 1.3], max: [11.8, 3.0, 1.4] },
+    Block { min: [0.1, 0.6, -1.4], max: [3.8, 1.7, -1.3] }, // left side, below and above the windows
+    Block { min: [7.2, 0.6, -1.4], max: [10.9, 1.7, -1.3] },
+    Block { min: [0.1, 2.7, -1.4], max: [3.8, 3.2, -1.3] },
+    Block { min: [7.2, 2.7, -1.4], max: [10.9, 3.2, -1.3] },
+    Block { min: [3.8, 0.6, -1.4], max: [4.0, 3.2, -1.3] }, // the door's posts
+    Block { min: [7.0, 0.6, -1.4], max: [7.2, 3.2, -1.3] },
+    Block { min: [0.1, 0.6, 1.3], max: [3.8, 1.7, 1.4] }, // right side
+    Block { min: [7.2, 0.6, 1.3], max: [10.9, 1.7, 1.4] },
+    Block { min: [0.1, 2.7, 1.3], max: [3.8, 3.2, 1.4] },
+    Block { min: [7.2, 2.7, 1.3], max: [10.9, 3.2, 1.4] },
+    Block { min: [3.8, 0.6, 1.3], max: [4.0, 3.2, 1.4] },
+    Block { min: [7.0, 0.6, 1.3], max: [7.2, 3.2, 1.4] },
+]
+/// The floor under all wagons, the engine's cab and its body.
+const BASE_PARTS: u64 = 3
+pub const TRAIN_PARTS: u64 = 79
+
+/// Where the front of the train is at this tick. For much of the time that is outside.
+pub fn train_front(tick: f64) -> f32 {
+    if !std.f64.is_finite(tick) { return NO_TRAIN }
+    let part = tick - std.f64.floor(tick / TRAIN_TICKS) * TRAIN_TICKS
+    let x = TRAIN_START + part / 60.0 * TRAIN_SPEED.to_f64()
+    (std.f64.floor(x * TRAIN_GRID) / TRAIN_GRID).to_f32()
+}
+
+/// Box `i` of the train whose front is at `front`.
+pub fn train_part(front: f32, i: u64) -> Block {
+    let sides = Block { min: [0.0, 0.0, TRACK_Z - TRAIN_HALF], max: [0.0, 0.0, TRACK_Z + TRAIN_HALF] }
+    if i < BASE_PARTS {
+        let ends: [f32; 3] = if i == 0 { [TRAIN_BACK, -CAR_LENGTH, TRAIN_FLOOR] }
+            else if i == 1 { [-CAR_LENGTH, -7.3, TRAIN_HEIGHT] }
+            else { [-7.3, 0.0, 2.75] }
+        sides.min[0] = front + ends[0]
+        sides.max[0] = front + ends[1]
+        sides.max[1] = ends[2]
+        return sides
+    }
+    let n = i - BASE_PARTS
+    let rear = front - CAR_LENGTH - (n / 19 + 1).to_f32() * CAR_PITCH
+    let b = WAGON[n % 19]
+    Block {
+        min: [rear + b.min[0], b.min[1], TRACK_Z + b.min[2]]
+        max: [rear + b.max[0], b.max[1], TRACK_Z + b.max[2]]
+    }
+}
+
+fn train_hull(front: f32) -> Block {
+    Block {
+        min: [front + TRAIN_BACK, 0.0, TRACK_Z - TRAIN_HALF]
+        max: [front, TRAIN_HEIGHT, TRACK_Z + TRAIN_HALF]
+    }
+}
+
+/// Where a ray hits the train whose front is at `front`; NaN is no train.
+pub fn ray_train(front: f32, from: math.Vec3, dir: math.Vec3) -> Option<Hit> {
+    let best: Option<Hit> = .None
+    if !std.f32.is_finite(front) || train_hull(front).ray(from, dir) is .None { return best }
+    for i in 0..TRAIN_PARTS {
+        if train_part(front, i).ray(from, dir) is .Some(hit) {
+            let nearer = if best is .Some(b) { hit.distance < b.distance } else { true }
+            if nearer { best = .Some(hit) }
+        }
+    }
+    best
+}
+
+pub fn is_on_track(at: math.Vec3) -> bool { (at.z - TRACK_Z).abs() < TRACK_CLEAR }
+
+/// Whether two boxes overlap by more than the rounding slack.
+fn Block.presses(a: Block, b: Block) -> bool {
+    for i in 0..3u64 {
+        if a.max[i] <= b.min[i] + SKIN || a.min[i] >= b.max[i] - SKIN { return false }
+    }
+    true
+}
+
+/// Whether the train carries this body: it is in a wagon, on a roof, or in the air above one.
+pub fn Block.is_aboard(body: Block, front: f32) -> bool {
+    let room = train_hull(front)
+    room.min[1] = TRAIN_FLOOR - SKIN
+    room.max[1] = TRAIN_HEIGHT + 1.0
+    body.min[1] >= room.min[1] && body.presses(room)
+}
+
+pub fn Player.is_aboard(p: Player) -> bool { body_at(p.pos, p.crouch).is_aboard(p.train) }
+
+/// Whether the train ran into them, or they got off it outside the arena.
+pub fn Player.is_run_over(p: Player) -> bool {
+    let body = body_at(p.pos, p.crouch)
+    if std.f32.max(p.pos.x.abs(), p.pos.z.abs()) > BOUNDS.max[0] { return !body.is_aboard(p.train) }
+    if !body.presses(train_hull(p.train)) { return false }
+    for i in 0..TRAIN_PARTS {
+        if body.presses(train_part(p.train, i)) { return true }
+    }
+    false
+}
+
+/// Moves the train to `front`, and the player with it if they are aboard. False if it runs into them.
+fn Player.ride(mut p: Player, front: f32) -> bool {
+    if std.f32.is_finite(front) {
+        if p.is_aboard() { p.pos.x += front - p.train }
+        p.train = front
+    }
+    !p.is_run_over()
+}
+
+/// The train as it was `ago` steps back.
+pub fn Match.train_ago(m: Match, ago: f32) -> f32 { train_front(m.ticks.to_f64() - ago.to_f64()) }
+
+/// Kills the player if the last step left them under the train.
+fn Match.run_over(mut m: Match, slot: u64) {
+    let p = m.players[slot]
+    if !p.is_alive() || !p.is_run_over() { return }
+    m.die(slot)
+    m.emit(Event { kind: EVENT_KILL, position: p.pos.add(math.Vec3.Y), victim: slot.to_f32(), ..NO_EVENT })
+}

@@ -19,6 +19,7 @@ const BOARD_COLUMNS = 3
 const BOARD_ROWS = 17 // per column, before another one starts
 const BOARD_COLUMN_WIDTH = 230
 const TOAST_MS = 1400
+const TRAIN = 'the train'
 const SNIPER_RELOAD = 2.5 // must match SNIPER_RELOAD_SECONDS in src/weapon.blood
 const SCOPE_JOLT = 150 // vmin per radian the scope moves with the gun
 
@@ -34,7 +35,7 @@ function nameElement(name, own) {
   return stamp
 }
 
-// isClear(ax, ay, az, bx, by, bz) tells whether no block is between two points; drawMap(frame) draws the minimap.
+// isClear(ax, ay, az, bx, by, bz, train) tells whether neither a block nor the train is between two points; drawMap(frame) draws the minimap.
 export function createHud(isClear, drawMap) {
   const hud = element('hud')
   const aim = element('aim')
@@ -107,7 +108,8 @@ export function createHud(isClear, drawMap) {
 
   function addToFeed(shooter, victim, slot) {
     const row = document.createElement('li')
-    row.append(nameElement(names[shooter], shooter === slot), ' killed ', nameElement(names[victim], victim === slot))
+    // Nobody shot whom the train hit.
+    row.append(shooter < 0 ? TRAIN : nameElement(names[shooter], shooter === slot), ' killed ', nameElement(names[victim], victim === slot))
     feed.append(row)
     if (feed.children.length > FEED_ROWS) feed.firstChild.remove()
     row.animate([{ opacity: 1 }, { opacity: 1, offset: 0.9 }, { opacity: 0 }], FEED_MS).onfinish = () => row.remove()
@@ -190,7 +192,7 @@ export function createHud(isClear, drawMap) {
     })
   }
 
-  function updateTags({ view, players, slot }, camera) {
+  function updateTags({ view, players, slot, train }, camera) {
     for (let i = 0; i < PLAYERS; i++) {
       const at = i * PLAYER_FLOATS
       const x = players[at]
@@ -201,7 +203,7 @@ export function createHud(isClear, drawMap) {
       const w = camera[3] * x + camera[7] * top + camera[11] * z + camera[15]
       const visible = i !== slot && players[at + 15] === 1 && players[at + 10] > 0 && w > 0.1
         && Math.hypot(x - view[0], y - view[1], z - view[2]) <= TAG_RANGE
-        && isClear(view[0], view[1], view[2], x, y + HEAD_HEIGHT - drop, z) === 1
+        && isClear(view[0], view[1], view[2], x, y + HEAD_HEIGHT - drop, z, train) === 1
       const entry = tags[i]
       if (visible !== entry.visible) {
         entry.visible = visible
@@ -270,7 +272,7 @@ export function createHud(isClear, drawMap) {
       if (kind === 10 && event[9] === slot) showToast()
       if (kind !== 7) return
       addToFeed(event[8], event[9], slot)
-      if (event[9] === slot) killerName = names[event[8]]
+      if (event[9] === slot) killerName = event[8] < 0 ? TRAIN : names[event[8]]
     },
     update(frame, camera) {
       if (frame.slot < 0) return

@@ -20,8 +20,8 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [-10.0, 0.0, 3.0], max: [-5.0, 1.1, 3.6] },
     Block { min: [5.0, 0.0, 3.0], max: [10.0, 1.1, 3.6] },
     Block { min: [-4.0, 0.0, -14.5], max: [4.0, 0.7, -13.5] },
-    Block { min: [-20.3, 0.0, 10.0], max: [-19.7, 1.1, 17.0] },
-    Block { min: [21.7, 0.0, 12.0], max: [22.3, 1.1, 19.0] },
+    Block { min: [-20.3, 0.0, 7.0], max: [-19.7, 1.1, 14.0] },
+    Block { min: [21.7, 0.0, 7.0], max: [22.3, 1.1, 14.0] },
     Block { min: [-14.0, 0.0, -38.0], max: [-7.0, 1.1, -37.4] },
     // Pillars.
     Block { min: [-13.0, 0.0, -9.0], max: [-11.6, 5.0, -7.6] },
@@ -212,9 +212,9 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [-77.0, 0.0, 48.4], max: [-72.0, 1.1, 49.0] },
     // Walls to stand behind.
     Block { min: [79.9, 0.0, -23.0], max: [80.5, 2.6, -17.0] },
-    Block { min: [65.4, 0.0, 9.0], max: [66.0, 2.6, 17.0] },
+    Block { min: [65.4, 0.0, 6.0], max: [66.0, 2.6, 14.0] },
     Block { min: [46.4, 0.0, -57.5], max: [47.0, 2.6, -47.5] },
-    Block { min: [-11.0, 0.0, 19.5], max: [-10.4, 2.6, 25.5] },
+    Block { min: [-11.0, 0.0, 22.0], max: [-10.4, 2.6, 28.0] },
     Block { min: [-35.0, 0.0, -79.5], max: [-27.0, 2.6, -78.9] },
     Block { min: [-41.6, 0.0, -53.5], max: [-41.0, 2.6, -47.5] },
     Block { min: [-49.0, 0.0, 21.0], max: [-43.0, 2.6, 21.6] },
@@ -233,8 +233,8 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [-48.0, 0.0, 62.5], max: [-47.4, 2.6, 70.5] },
     Block { min: [16.5, 0.0, -80.6], max: [24.5, 2.6, -80.0] },
     Block { min: [-66.5, 0.0, -46.0], max: [-65.9, 2.6, -40.0] },
-    Block { min: [-69.0, 0.0, 14.9], max: [-61.0, 2.6, 15.5] },
-    Block { min: [47.5, 0.0, 12.0], max: [48.1, 2.6, 18.0] },
+    Block { min: [-69.0, 0.0, 13.4], max: [-61.0, 2.6, 14.0] },
+    Block { min: [47.5, 0.0, 8.0], max: [48.1, 2.6, 14.0] },
     Block { min: [19.9, 0.0, -62.0], max: [20.5, 2.6, -56.0] },
     Block { min: [-61.1, 0.0, 46.5], max: [-60.5, 2.6, 54.5] },
     Block { min: [-23.0, 0.0, 51.0], max: [-22.4, 2.6, 57.0] },
@@ -340,9 +340,9 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [-8.5, 0.0, 51.0], max: [-5.5, 0.7, 54.0] },
     Block { min: [-7.5, 0.7, 51.6], max: [-5.9, 1.4, 53.2] },
     Block { min: [-7.7, 0.0, 54.4], max: [-6.1, 1.9, 56.0] },
-    Block { min: [37.0, 0.0, 22.0], max: [40.0, 0.7, 25.0] },
-    Block { min: [37.4, 0.7, 22.8], max: [39.0, 1.4, 24.4] },
-    Block { min: [37.6, 0.0, 20.0], max: [39.2, 1.9, 21.6] },
+    Block { min: [37.0, 0.0, 24.0], max: [40.0, 0.7, 27.0] },
+    Block { min: [37.4, 0.7, 24.8], max: [39.0, 1.4, 26.4] },
+    Block { min: [37.6, 0.0, 22.0], max: [39.2, 1.9, 23.6] },
     // Pillars.
     Block { min: [-79.0, 0.0, -62.6], max: [-77.4, 7.0, -61.0] },
     Block { min: [-19.0, 0.0, -71.6], max: [-17.4, 5.0, -70.0] },
@@ -351,7 +351,7 @@ pub const BLOCKS: [Block; 402] = [
     Block { min: [-31.5, 0.0, 52.0], max: [-29.9, 7.0, 53.6] },
     Block { min: [-77.0, 0.0, -20.5], max: [-75.4, 5.0, -18.9] },
     Block { min: [8.5, 0.0, 56.5], max: [10.1, 7.0, 58.1] },
-    Block { min: [54.5, 0.0, 19.0], max: [56.1, 5.0, 20.6] },
+    Block { min: [54.5, 0.0, 22.0], max: [56.1, 5.0, 23.6] },
     Block { min: [67.4, 0.0, -80.5], max: [69.0, 5.0, -78.9] },
     Block { min: [-56.0, 0.0, -12.1], max: [-54.4, 7.0, -10.5] },
     // Huts: open in front, with a low back wall to shoot over.
@@ -506,8 +506,9 @@ pub fn ray_world(from: math.Vec3, dir: math.Vec3, range: f32) -> Option<Hit> {
     if best.normal == math.Vec3.ZERO { .None } else { .Some(best) }
 }
 
-/// Whether no block is between two points.
-pub fn is_clear(a: math.Vec3, b: math.Vec3) -> bool {
+/// Whether no block is between two points, nor the train with its front at `train`.
+pub fn is_clear(a: math.Vec3, b: math.Vec3, train: f32) -> bool {
+    if ray_train(train, a, b.sub(a)) is .Some(hit) && hit.distance < 1.0 { return false }
     for block in BLOCKS {
         if block.ray(a, b.sub(a)) is .Some(hit) && hit.distance < 1.0 { return false }
     }

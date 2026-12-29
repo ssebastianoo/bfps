@@ -12,7 +12,7 @@ const MAX_CHAT: u64 = 120
 const CHAT_BURST: f64 = 4.0
 /// Has to be the one in web/net.js, which gets newer whenever an old page would no longer work.
 /// Browsers and proxies can keep old scripts for hours.
-const VERSION: i64 = 9
+const VERSION: i64 = 11
 /// The page compares this text, reloads itself and shows it when it can't.
 const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 
@@ -215,8 +215,7 @@ pub fn Server.tick(mut s: Server) needs { std.sys.Stdio } {
     for slot in 0..s.players.len() {
         if s.players[slot].conn is .None { continue }
         for step in s.players[slot].input.tick(ticks % TICKS_PER_SECOND == 0) {
-            let ago = (ticks.to_f64() - step.shown) / TICKS_PER_SECOND.to_f64()
-            let shot = s.game.input(slot, step.keys, step.yaw, step.pitch, ago.to_f32())
+            let shot = s.game.input(slot, step.keys, step.yaw, step.pitch, step.shown)
             s.players[slot].watch.see(s.game.players[slot], step, shot)
         }
         if s.players[slot].watch.verdict() is .Some(why) {

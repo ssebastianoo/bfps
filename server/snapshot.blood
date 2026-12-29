@@ -1,8 +1,8 @@
 /// The binary snapshots. web/net.js describes the format and has to scale the same way.
 namespace server
 
-/// 16 bits have to reach the arena's edge, at 84 m.
-const METRES: f64 = 250.0
+/// 16 bits have to reach as far as the train goes with its passengers, 230 m.
+const METRES: f64 = 120.0
 const SPEED: f64 = 8.0
 const YAW: f64 = 10430.219195527361
 const PITCH: f64 = 20000.0
@@ -31,7 +31,8 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
         let p = m.players[slot]
         if p.active != 0.0 {
             out.push_byte(slot.to_u8())
-            for x in [p.pos.x, p.pos.y, p.pos.z] { put_16(mut out, x, METRES) }
+            let at = m.body_now(slot).at
+            for x in [at.x, at.y, at.z] { put_16(mut out, x, METRES) }
             for x in [p.vel.x, p.vel.y, p.vel.z] { put_8(mut out, x, SPEED) }
             put_16(mut out, p.yaw, YAW)
             put_16(mut out, p.pitch, PITCH)
@@ -71,7 +72,7 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
 pub fn put_own(mut out: std.bytes.Bytes, tick: u64, handled: u64, p: blood_fps.Player) {
     out.push_u32_le((tick & 0xffffffff).to_u32())
     out.push_u32_le((handled & 0xffffffff).to_u32())
-    let record: [f32; 20] = [0.0; 20]
+    let record: [f32; 21] = [0.0; 21]
     p.write(mut record, 0)
     for x in record { put_f32(mut out, x) }
 }

@@ -25,7 +25,7 @@ pub const NO_PICKUP: Pickup = Pickup { at: math.Vec3.ZERO, present: false, back_
 /// Whether pickup `i` can lie at `at`: room for a body, nobody standing there, and not where it or another one is.
 /// At first each "was" at the centre, so none starts there.
 fn Match.pickup_fits(m: Match, i: u64, at: math.Vec3) -> bool {
-    if at.length() > SPAWN_REACH { return false }
+    if at.length() > SPAWN_REACH || is_on_track(at) { return false }
     let box = body_at(at, 0.0)
     for a in 0..3u64 {
         box.min[a] -= BLOCK_GAP

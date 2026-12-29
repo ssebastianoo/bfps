@@ -1,4 +1,4 @@
-// WebGL 2 renderer: arena, players, targets, sniper pickups, ink splats, particles, gun and film grain.
+// WebGL 2 renderer: arena, train, players, targets, sniper pickups, ink splats, particles, gun and film grain.
 
 const FOV = 1.2217305
 const MAX_PIXEL_RATIO = 2
@@ -7,12 +7,19 @@ const MEDIUM_PIXEL_RATIO = 1
 const LOW_PIXEL_RATIO = 0.6
 const GUN_FOV = 1.1
 const PLAYERS = 50
-const PLAYER_FLOATS = 20
+const PLAYER_FLOATS = 21
 const SNIPER = 19 // in a player record: more than 0 while holding a sniper
 const FIGURE_FLOATS = 14
 const PICKUPS = 16 // room for more than net.js sends
 const PICKUP_FLOATS = 4
 const SPLATS = 1024
+// These must match src/train.blood.
+export const TRACK_Z = 18
+const TRAIN_CARS = 5
+const CAR_LENGTH = 11
+const CAR_PITCH = 11.8
+export const TRAIN_LENGTH = CAR_PITCH * TRAIN_CARS
+const TRACK_END = 300 // beyond the fog, also for those who ride out of the arena
 const SPLAT_FLOATS = 16
 const DROPLETS = 2560
 const OWN_TRACERS = 8
@@ -65,14 +72,15 @@ layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;
 layout(location = 2) in vec4 face;
 uniform mat4 camera;
+uniform float shift; // along the track, for the train
 out vec3 v_position;
 out vec3 v_normal;
 out vec4 v_face;
 void main() {
-  v_position = position;
+  v_position = position + vec3(shift, 0.0, 0.0);
   v_normal = normal;
   v_face = face;
-  gl_Position = camera * vec4(position, 1.0);
+  gl_Position = camera * vec4(v_position, 1.0);
 }`, `${EDGE}
 in vec3 v_position;
 in vec3 v_normal;
@@ -604,6 +612,66 @@ function pickupMesh() {
   return new Float32Array(model.out)
 }
 
+// Turns a model that points forward to point along +X, over the track.
+function onTrack({ out }) {
+  for (let i = 0; i < out.length; i += 12) {
+    [out[i], out[i + 2]] = [-out[i + 2], out[i] + TRACK_Z];
+    [out[i + 3], out[i + 5]] = [-out[i + 5], out[i + 3]]
+  }
+  return new Float32Array(out)
+}
+
+// The train, with its front at 0: the boxes players bump into, and trim for the eye alone.
+function trainMesh(parts) {
+  const model = modeller()
+  const { box, part } = model
+  for (let i = 0; i < parts.length; i += 6) {
+    let [x0, y0, z0, x1, y1, z1] = parts.subarray(i, i + 6)
+    // The first is the floor under all wagons, which hides no wheels, and the last of the engine its body.
+    if (i === 0) y0 = y1 - 0.15
+    if (i === 6) y0 = 0.6
+    if (i === 12) continue
+    model.x = (z0 + z1) / 2 - TRACK_Z
+    box(0.1, x0, x1, y0, y1, (z1 - z0) / 2)
+  }
+  for (let car = 0; car < TRAIN_CARS; car++) {
+    const back = -car * CAR_PITCH - CAR_LENGTH
+    const at = (f) => back + f
+    const wheels = car ? [0.8, 2, 7.9, 9.1] : [1, 2.3, 3.6, 6.4, 7.7, 9]
+    for (const f of wheels) {
+      for (const x of [-0.75, 0.75]) {
+        model.x = x
+        box(0.1, at(f), at(f + 1.05), 0.04, car ? 0.45 : 0.6, 0.09)
+      }
+    }
+  }
+  const at = (f) => f - CAR_LENGTH
+  const nose = (f, y, w) => [at(f), y, w]
+  model.x = 0
+  part(0.1, nose(9.4, 0.12, 1.4), nose(CAR_LENGTH, 0.12, 0.7), nose(10.6, 0.85, 1.1), nose(9.4, 0.85, 1.4)) // plough
+  box(0.1, at(3.7), at(10.5), 0.6, 0.85, 1.4) // walkway
+  box(0.1, at(3.7), at(10.5), 0.85, 2.35, 1.05) // body
+  part(0.1, nose(3.7, 2.35, 1.05), nose(10.5, 2.35, 1.05), nose(10.3, 2.75, 0.6), nose(3.7, 2.75, 0.6))
+  for (const f of [4.4, 6.4]) box(0.1, at(f), at(f + 0.9), 2.75, 3, 0.35) // vents
+  box(0.1, at(9), at(9.7), 2.75, 3.3, 0.28) // chimney
+  for (const x of [-0.6, 0.6]) {
+    model.x = x
+    box(0.1, at(10.5), at(10.7), 1.5, 1.9, 0.2) // lamps
+  }
+  return onTrack(model)
+}
+
+// Rails and sleepers, flat enough to walk over without noticing.
+function trackMesh() {
+  const model = modeller()
+  for (let f = -TRACK_END; f < TRACK_END; f += 1.5) model.box(0.1, f, f + 0.35, 0, 0.025, 1.25)
+  for (const x of [-0.75, 0.75]) {
+    model.x = x
+    model.box(0.1, -TRACK_END, TRACK_END, 0.03, 0.09, 0.05)
+  }
+  return onTrack(model)
+}
+
 // Thigh and knee angles that put the ankle "forward" of and "down" from the hip.
 function bendLeg(forward, down) {
   const reach = Math.hypot(forward, down)
@@ -673,7 +741,7 @@ function arenaFaces(vertices, count) {
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
-export function createRenderer(canvas, vertices, count) {
+export function createRenderer(canvas, vertices, count, trainParts) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' })
   if (!gl) throw Error('This game needs WebGL 2')
 
@@ -713,11 +781,14 @@ export function createRenderer(canvas, vertices, count) {
   const figureVertices = figureMesh(gunParts)
   const sniperFigureVertices = figureMesh(sniperParts)
   const pickupVertices = pickupMesh()
+  const trainVertices = trainMesh(trainParts)
+  const trackVertices = trackMesh()
   const faces = arenaFaces(vertices, count)
   const figures = new Float32Array(PLAYERS * FIGURE_FLOATS)
   const sniperFigures = new Float32Array(PLAYERS * FIGURE_FLOATS) // those holding a sniper, drawn with its mesh
   const pickupFigures = new Float32Array(PICKUPS * FIGURE_FLOATS)
-  const pickupGlows = new Float32Array(PICKUPS * 8)
+  const LAMPS = 2
+  const pickupGlows = new Float32Array((PICKUPS + LAMPS) * 8) // and the lamps of the train
   const splats = new Float32Array(SPLATS * SPLAT_FLOATS)
   const streaks = new Float32Array((DROPLETS + TRACERS) * STREAK_FLOATS)
 
@@ -732,6 +803,8 @@ export function createRenderer(canvas, vertices, count) {
 
   const worldArray = vertexArray([buffer(vertices, gl.STATIC_DRAW), [[0, 3], [1, 3], [2, 4]]])
   const modelLayout = [[0, 3], [1, 3], [2, 4], [3, 1], [4, 1]]
+  const trainArray = vertexArray([buffer(trainVertices, gl.STATIC_DRAW), modelLayout])
+  const trackArray = vertexArray([buffer(trackVertices, gl.STATIC_DRAW), modelLayout])
   const figureLayout = [[5, 4], [6, 4], [7, 4], [8, 2]]
   const figureArray = vertexArray([buffer(figureVertices, gl.STATIC_DRAW), modelLayout], [figureBuffer, figureLayout, 1])
   const sniperFigureArray = vertexArray([buffer(sniperFigureVertices, gl.STATIC_DRAW), modelLayout], [sniperFigureBuffer, figureLayout, 1])
@@ -1053,6 +1126,13 @@ export function createRenderer(canvas, vertices, count) {
     return count
   }
 
+  // The lamps of the train, after the pickups' glows; returns how many there are of both.
+  function addLamps(count, train) {
+    if (Number.isNaN(train)) return count
+    for (const side of [-0.6, 0.6]) pickupGlows.set([train - 0.2, 1.7, TRACK_Z + side, 0.7, 1, 1, 1.4, 1], count++ * 8)
+    return count
+  }
+
   function resetGun() {
     recoil = lowered = flash = bob = swayX = swayY = lastPitch = 0
     lastYaw = NaN
@@ -1166,8 +1246,8 @@ export function createRenderer(canvas, vertices, count) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 
-  // pickups may be missing, from a server without them.
-  function draw({ camera, view, players, targets, pickups = [], slot, seconds, aim }) {
+  // pickups may be missing, from a server without them. train is where the front of the train is.
+  function draw({ camera, view, players, targets, pickups = [], train = NaN, slot, seconds, aim }) {
     const step = Math.min(seconds, 0.1)
     const alive = slot >= 0 && view[10] > 0
     if (!alive || slot !== lastSlot) resetGun()
@@ -1178,6 +1258,7 @@ export function createRenderer(canvas, vertices, count) {
     if (alive) moveGun(view, step, aim)
     const [figureCount, sniperFigureCount] = updateFigures(players, slot, step)
     const pickupCount = updatePickups(pickups)
+    const glowCount = addLamps(pickupCount, train)
     const streakCount = updateStreaks(step)
     const targetCount = Math.min(targets.length >> 3, 10)
 
@@ -1187,7 +1268,7 @@ export function createRenderer(canvas, vertices, count) {
       [figureBuffer, figures, figureCount, FIGURE_FLOATS],
       [sniperFigureBuffer, sniperFigures, sniperFigureCount, FIGURE_FLOATS],
       [pickupBuffer, pickupFigures, pickupCount, FIGURE_FLOATS],
-      [pickupGlowBuffer, pickupGlows, pickupCount, 8],
+      [pickupGlowBuffer, pickupGlows, glowCount, 8],
     ]) {
       if (!used) continue
       gl.bindBuffer(gl.ARRAY_BUFFER, id)
@@ -1210,8 +1291,16 @@ export function createRenderer(canvas, vertices, count) {
 
     gl.useProgram(world.program)
     gl.uniform1f(world.uniforms.flash, shownFlash)
+    gl.uniform1f(world.uniforms.shift, 0)
     gl.bindVertexArray(worldArray)
     gl.drawArrays(gl.TRIANGLES, 0, count)
+    gl.bindVertexArray(trackArray)
+    gl.drawArrays(gl.TRIANGLES, 0, trackVertices.length / 12)
+    if (!Number.isNaN(train)) {
+      gl.uniform1f(world.uniforms.shift, train)
+      gl.bindVertexArray(trainArray)
+      gl.drawArrays(gl.TRIANGLES, 0, trainVertices.length / 12)
+    }
 
     gl.useProgram(figure.program)
     gl.bindVertexArray(figureArray)
@@ -1245,7 +1334,7 @@ export function createRenderer(canvas, vertices, count) {
     // Pickups glow faintly white, to be found in the dark.
     gl.uniform3f(glow.uniforms.tint, 0.6, 0.6, 0.62)
     gl.bindVertexArray(pickupGlowArray)
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, pickupCount)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, glowCount)
 
     gl.useProgram(streak.program)
     gl.bindVertexArray(streakArray)

@@ -143,12 +143,18 @@ pub const MAX_PLAYERS: u64 = 50
 pub const BODY_COUNT: u64 = MAX_PLAYERS + TARGET_COUNT
 
 /// What one shot hits first within `range`: the world, a player other than `shooter`, a target, or nothing.
-pub fn trace(eye: math.Vec3, dir: math.Vec3, range: f32, shooter: u64, bodies: [Body]) -> Event {
+/// The train, with its front at `train`, stops it like a miss: no mark could stay on it.
+pub fn trace(eye: math.Vec3, dir: math.Vec3, range: f32, shooter: u64, bodies: [Body], train: f32) -> Event {
     let nearest = range
     let shot = Event { kind: EVENT_MISS, shooter: shooter.to_f32(), ..NO_EVENT }
     if ray_world(eye, dir, range) is .Some(hit) {
         nearest = hit.distance
         shot.kind = EVENT_WORLD
+        shot.normal = hit.normal
+    }
+    if ray_train(train, eye, dir) is .Some(hit) && hit.distance < nearest {
+        nearest = hit.distance
+        shot.kind = EVENT_MISS
         shot.normal = hit.normal
     }
     for i in 0..MAX_PLAYERS {

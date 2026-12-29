@@ -27,8 +27,9 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 
 ## Things that must change together
 
-- **Player record** (20 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
+- **Player record** (21 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
 - **Wire format:** described at the top of `web/net.js`; written in `server/snapshot.blood` and read in `server/input.blood`.
+- **The train's track and cars:** `src/train.blood`, and their copies in `web/render.js`. Its boxes the page gets from `fps_train_parts`. Where it is follows from the tick (`fps_train`), so it is not in the snapshots; every step runs with the train of the tick the page showed, exactly, on both sides. Its position is rounded to 1/1024 m, and `TRAIN_START` and the period keep its way a multiple of 30 m; both matter to passengers.
 - **`STEP_HEIGHT`:** in `src/player.blood`, and its copy in `web/net.js`, which smooths the eye over stairs.
 - **`VERSION`:** in `web/net.js` and `server/server.blood`. Raise both whenever an old page would no longer work with the new server or the new files, such as after a wire format change; browsers keep old scripts for hours. A page of another version clears its cached files and reloads.
 - **Key bits:** `src/player.blood` and `KEYS` in `web/main.js`; `web/touch.js` sends the same key codes. They travel as a `u16`; nine bits are taken.

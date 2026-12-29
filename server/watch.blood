@@ -90,7 +90,8 @@ pub fn Watch.see(mut w: Watch, p: blood_fps.Player, step: Step, shot: Option<blo
     }
     // A sniper rifle is aimed slowly and fired in one flick, on purpose; that would look like a program.
     // Its shots say nothing, and `p` is after the step, so it still held the rifle when it fired.
-    if shot is .Some(s) && !p.has_sniper() {
+    // From the train everything moves without anyone turning, which these signs know nothing about.
+    if shot is .Some(s) && !p.has_sniper() && !p.is_aboard() {
         // Drops hang still and are easy: they say nothing.
         if s.event.target < 0.0 && fire && !w.firing && step.batch <= CLICK_BATCH { w.see_click(s) }
         if s.event.victim >= 0.0 {

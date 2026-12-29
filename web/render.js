@@ -1,12 +1,17 @@
-// WebGL 2 renderer: arena, players, targets, ink splats, particles, gun and film grain.
+// WebGL 2 renderer: arena, players, targets, sniper pickups, ink splats, particles, gun and film grain.
 
 const FOV = 1.2217305
 const MAX_PIXEL_RATIO = 2
 const TOUCH_PIXEL_RATIO = 1.5 // phones have many pixels and slow GPUs
+const MEDIUM_PIXEL_RATIO = 1
+const LOW_PIXEL_RATIO = 0.6
 const GUN_FOV = 1.1
 const PLAYERS = 50
-const PLAYER_FLOATS = 19
+const PLAYER_FLOATS = 20
+const SNIPER = 19 // in a player record: more than 0 while holding a sniper
 const FIGURE_FLOATS = 14
+const PICKUPS = 16 // room for more than net.js sends
+const PICKUP_FLOATS = 4
 const SPLATS = 1024
 const SPLAT_FLOATS = 16
 const DROPLETS = 2560
@@ -14,6 +19,7 @@ const OWN_TRACERS = 8
 const TRACERS = 136 // the first OWN_TRACERS are for the local player only
 const STREAK_FLOATS = 8
 const TRACER_SECONDS = 0.09
+const SNIPER_TRACER_SECONDS = 0.22
 const FLASH_SECONDS = 0.05
 const GRAVITY = 14
 // Joints of a figure in metres; shoulders and neck are above the hip.
@@ -156,10 +162,11 @@ void main() {
 }`, `
 in vec2 v_uv;
 in float v_strength;
+uniform vec3 tint;
 out vec4 color;
 void main() {
   float d = max(1.0 - length(v_uv), 0.0);
-  color = vec4(RED * d * d * v_strength, 0.0);
+  color = vec4(tint * d * d * v_strength, 0.0);
 }`]
 
 const SPLAT = [`${CORNER}
@@ -460,6 +467,39 @@ function dropMesh() {
 
 const MUZZLE = [0, 0.047, -0.735]
 const SIGHT = 0.15 // how far below the eye the gun is when aiming: its sights end just under the dot
+const SNIPER_MUZZLE = [0, 0.047, -1.18]
+const SNIPER_SIGHT = 0.135 // the middle of the scope
+const SCOPED = 0.7 // aim past which the scope covers the screen and the gun is not drawn
+// Must match SNIPER_SHOT_SECONDS in src/weapon.blood.
+export const SNIPER_CYCLE = 1.0
+const BOLT_Y = 0.05 // the bolt's axis, which its handle turns around
+const BOLT_BACK = 0.11 // how far it is pulled
+
+const smooth = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t)
+// 1 at "middle", falling to exactly 0 at "half" either side.
+const bump = (t, middle, half) => Math.abs(t - middle) < half ? (1 + Math.cos(Math.PI * (t - middle) / half)) / 2 : 0
+
+// How far the bolt is worked since my last sniper shot: 0 right after it, 1 when it can fire again.
+// From the cooldown in the frame, so it keeps time with prediction. Servers without it send none.
+export function boltProgress(view) {
+  if (!(view[10] > 0 && view[15] > 0 && view[16] > 0)) return 1
+  return 1 - Math.min(view[16] / SNIPER_CYCLE, 1)
+}
+
+// The bolt is opened at 35% and closed at 90%; the handle turns up before and down after.
+export const BOLT_OPEN = 0.35
+export const BOLT_CLOSED = 0.9
+const boltTurn = (p) => smooth((p - 0.15) / 0.13) - smooth((p - 0.78) / (BOLT_CLOSED - 0.78))
+const boltPull = (p) => smooth((p - 0.27) / (BOLT_OPEN - 0.27)) - smooth((p - 0.62) / 0.16)
+
+// Through the scope: a kick at the shot and a jolt as the bolt opens and closes. [yaw, pitch] in radians, 0 when ready.
+export function boltJolt(p) {
+  if (p >= 1) return [0, 0]
+  const kick = Math.exp(-p * SNIPER_CYCLE * 14) * (1 - p)
+  const open = bump(p, BOLT_OPEN + 0.03, 0.07)
+  const close = bump(p, BOLT_CLOSED + 0.02, 0.06)
+  return [0.004 * open - 0.002 * close, 0.018 * kick - 0.004 * open + 0.003 * close]
+}
 // Where a figure holds its gun, from the shoulders' middle: right, up, forward, and its size.
 const HELD = [0.1, -0.1, 0.1, 0.8]
 
@@ -523,9 +563,44 @@ function gunParts({ box, part }) {
   part(0.12, [0.48, 0.074, 0.006], [0.54, 0.074, 0.006], [0.54, 0.118, 0.004], [0.52, 0.118, 0.004]) // front sight
 }
 
-function gunMesh() {
+// Longer, with a scope where the sights were. Grip and hands are where the gun's are.
+function sniperParts({ box, part }) {
+  box(0.13, 0, 0.42, 0, 0.07, 0.032)                                                     // receiver
+  part(0.16, [0.01, 0.07, 0.032], [0.42, 0.07, 0.032], [0.4, 0.09, 0.02], [0.03, 0.09, 0.02]) // bevelled top
+  box(0.5, 0.1, 0.26, 0.026, 0.044, 0.0335)                                              // pale side plate
+  part(0.11, [0.42, 0.005, 0.03], [0.8, 0.02, 0.024], [0.8, 0.07, 0.024], [0.42, 0.075, 0.03]) // handguard
+  box(0.09, 0.8, 1.12, 0.033, 0.061, 0.012)                                              // barrel
+  box(0.14, 1.1, 1.18, 0.024, 0.07, 0.02)                                                // muzzle brake
+  part(0.12, [-0.46, -0.08, 0.026], [0, 0, 0.028], [0, 0.066, 0.028], [-0.46, 0.06, 0.026]) // stock
+  box(0.16, -0.34, -0.06, 0.06, 0.088, 0.022)                                            // cheek rest
+  box(0.5, -0.5, -0.46, -0.085, 0.064, 0.03)                                             // pale butt pad
+  part(0.1, [-0.06, -0.17, 0.024], [0.03, -0.17, 0.024], [0.09, 0, 0.026], [0.01, 0, 0.026]) // grip
+  part(0.1, [0.24, -0.09, 0.02], [0.31, -0.085, 0.02], [0.3, 0, 0.022], [0.22, 0, 0.022]) // magazine
+  for (const f of [0.1, 0.32]) box(0.12, f, f + 0.04, 0.09, 0.112, 0.012)                // scope rings
+  box(0.2, 0.04, 0.42, 0.112, 0.158, 0.022)                                              // scope tube
+  box(0.16, -0.03, 0.05, 0.106, 0.164, 0.03)                                             // eyepiece
+  box(0.16, 0.4, 0.5, 0.1, 0.17, 0.034)                                                  // objective
+  box(0.5, 0.49, 0.5, 0.1, 0.17, 0.034)                                                  // pale lens ring
+}
+
+// The part of the sniper's bolt that moves: its body, inside the receiver until pulled, and the handle on the right.
+function boltParts({ limb }) {
+  limb(0.24, [0, BOLT_Y, 0.02], [0, BOLT_Y, 0.12], 0.012, 0.012)
+  limb(0.16, [0.03, BOLT_Y, 0.075], [0.074, 0.022, 0.075], 0.007, 0.006)
+  limb(0.2, [0.07, 0.025, 0.075], [0.09, 0.012, 0.075], 0.013, 0.012) // knob
+}
+
+function gunMesh(parts) {
   const model = modeller()
-  gunParts(model)
+  parts(model)
+  return new Float32Array(model.out)
+}
+
+// A sniper lying around: a pale one on the figure shader's arm bone, centred on its joint.
+function pickupMesh() {
+  const model = modeller()
+  Object.assign(model, { bone: 2, f: -0.34 * 0.9, scale: 0.9, light: 2.6 })
+  sniperParts(model)
   return new Float32Array(model.out)
 }
 
@@ -536,7 +611,7 @@ function bendLeg(forward, down) {
   return [Math.atan2(forward, down) + Math.acos((THIGH ** 2 + reach ** 2 - SHIN ** 2) / (2 * THIGH * reach)), knee]
 }
 
-function figureMesh() {
+function figureMesh(gunParts) {
   const model = modeller()
   const { box, part, limb } = model
 
@@ -632,30 +707,43 @@ export function createRenderer(canvas, vertices, count) {
   }
 
   const drop = dropMesh()
-  const gunVertices = gunMesh()
-  const figureVertices = figureMesh()
+  const gunVertices = gunMesh(gunParts)
+  const sniperVertices = gunMesh(sniperParts)
+  const boltVertices = gunMesh(boltParts)
+  const figureVertices = figureMesh(gunParts)
+  const sniperFigureVertices = figureMesh(sniperParts)
+  const pickupVertices = pickupMesh()
   const faces = arenaFaces(vertices, count)
   const figures = new Float32Array(PLAYERS * FIGURE_FLOATS)
+  const sniperFigures = new Float32Array(PLAYERS * FIGURE_FLOATS) // those holding a sniper, drawn with its mesh
+  const pickupFigures = new Float32Array(PICKUPS * FIGURE_FLOATS)
+  const pickupGlows = new Float32Array(PICKUPS * 8)
   const splats = new Float32Array(SPLATS * SPLAT_FLOATS)
   const streaks = new Float32Array((DROPLETS + TRACERS) * STREAK_FLOATS)
 
   const targetBuffer = buffer(10 * 8 * 4, gl.DYNAMIC_DRAW)
   const figureBuffer = buffer(figures, gl.DYNAMIC_DRAW)
+  const sniperFigureBuffer = buffer(sniperFigures, gl.DYNAMIC_DRAW)
+  const pickupBuffer = buffer(pickupFigures, gl.DYNAMIC_DRAW)
+  const pickupGlowBuffer = buffer(pickupGlows, gl.DYNAMIC_DRAW)
   const splatBuffer = buffer(splats, gl.DYNAMIC_DRAW)
   const streakBuffer = buffer(streaks, gl.DYNAMIC_DRAW)
   const targetInstances = [targetBuffer, [[2, 4], [3, 4]], 1]
 
   const worldArray = vertexArray([buffer(vertices, gl.STATIC_DRAW), [[0, 3], [1, 3], [2, 4]]])
   const modelLayout = [[0, 3], [1, 3], [2, 4], [3, 1], [4, 1]]
-  const figureArray = vertexArray(
-    [buffer(figureVertices, gl.STATIC_DRAW), modelLayout],
-    [figureBuffer, [[5, 4], [6, 4], [7, 4], [8, 2]], 1],
-  )
+  const figureLayout = [[5, 4], [6, 4], [7, 4], [8, 2]]
+  const figureArray = vertexArray([buffer(figureVertices, gl.STATIC_DRAW), modelLayout], [figureBuffer, figureLayout, 1])
+  const sniperFigureArray = vertexArray([buffer(sniperFigureVertices, gl.STATIC_DRAW), modelLayout], [sniperFigureBuffer, figureLayout, 1])
+  const pickupArray = vertexArray([buffer(pickupVertices, gl.STATIC_DRAW), modelLayout], [pickupBuffer, figureLayout, 1])
+  const pickupGlowArray = vertexArray([pickupGlowBuffer, [[2, 4], [3, 4]], 1])
   const targetArray = vertexArray([buffer(drop, gl.STATIC_DRAW), [[0, 3], [1, 3]]], targetInstances)
   const glowArray = vertexArray(targetInstances)
   const splatArray = vertexArray([splatBuffer, [[0, 4], [1, 4], [2, 4], [3, 4]], 1])
   const streakArray = vertexArray([streakBuffer, [[0, 4], [1, 4]], 1])
   const gunArray = vertexArray([buffer(gunVertices, gl.STATIC_DRAW), modelLayout])
+  const sniperArray = vertexArray([buffer(sniperVertices, gl.STATIC_DRAW), modelLayout])
+  const boltArray = vertexArray([buffer(boltVertices, gl.STATIC_DRAW), modelLayout])
   const emptyArray = vertexArray()
 
   gl.clearColor(10 / 255, 10 / 255, 10 / 255, 1)
@@ -664,12 +752,13 @@ export function createRenderer(canvas, vertices, count) {
   gl.polygonOffset(-2, -2)
 
   const droplets = Array.from({ length: DROPLETS }, () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0, age: 1, life: 1 }))
-  const tracers = Array.from({ length: TRACERS }, () => ({ from: [0, 0, 0], to: [0, 0, 0], age: TRACER_SECONDS }))
+  const tracers = Array.from({ length: TRACERS }, () => ({ from: [0, 0, 0], to: [0, 0, 0], age: 1, life: 1, width: 0 }))
   // What each player's figure needs from one frame to the next.
   const bodies = Array.from({ length: PLAYERS }, () => ({ shown: false, height: HIP, crouch: 0, stride: 0, way: 1, run: 0, air: 0, legYaw: 0, flash: 0, seed: 0 }))
   const projection = new Float32Array(16)
   const pose = new Float32Array(16)
   pose[0] = pose[5] = pose[10] = pose[15] = 1
+  const boltPose = new Float32Array(pose) // the bolt, pulled back and turned within the gun
   const muzzle = [0, 0, -1] // in view space, for the gun's projection
 
   let aspect = 1
@@ -681,6 +770,7 @@ export function createRenderer(canvas, vertices, count) {
   let nextTracer = 0
   let lastSlot = -1
   let recoil = 0
+  let sniper = false // my own gun is one
   let lowered = 0 // 1 while reloading
   let flash = 0
   let flashSeed = 0
@@ -691,8 +781,12 @@ export function createRenderer(canvas, vertices, count) {
   let lastYaw = NaN
   let lastPitch = 0
 
-  function resize(touch) {
-    const ratio = Math.min(devicePixelRatio, touch ? TOUCH_PIXEL_RATIO : MAX_PIXEL_RATIO)
+  // quality is 'low', 'medium' or 'high': how many pixels are drawn, and whether there is grain.
+  let grainy = true
+  function resize(touch, quality) {
+    const most = { low: LOW_PIXEL_RATIO, medium: MEDIUM_PIXEL_RATIO, high: touch ? TOUCH_PIXEL_RATIO : MAX_PIXEL_RATIO }[quality]
+    const ratio = Math.min(devicePixelRatio, most)
+    grainy = quality !== 'low'
     const width = Math.max(1, Math.round(canvas.clientWidth * ratio))
     const height = Math.max(1, Math.round(canvas.clientHeight * ratio))
     if (canvas.width !== width || canvas.height !== height) {
@@ -795,7 +889,8 @@ export function createRenderer(canvas, vertices, count) {
     const [sp, cp] = [Math.sin(pitch), Math.cos(pitch)]
     const lean = torsoPitch(pitch, bodies[slot])
     const [right, up, forward, scale] = HELD
-    const [y, z] = [up + MUZZLE[1] * scale, MUZZLE[2] * scale - forward]
+    const end = players[at + SNIPER] > 0 ? SNIPER_MUZZLE : MUZZLE
+    const [y, z] = [up + end[1] * scale, end[2] * scale - forward]
     const back = CROUCH_BACK * bodies[slot].crouch + SHOULDER * Math.sin(lean) + 0.26 * Math.min(sp, 0) + y * sp + z * cp
     return [
       players[at] + right * Math.cos(yaw) + back * Math.sin(yaw),
@@ -804,7 +899,8 @@ export function createRenderer(canvas, vertices, count) {
     ]
   }
 
-  function addTracer(own, from, event) {
+  // A sniper's shot is thicker and stays longer.
+  function addTracer(own, from, event, heavy) {
     const tracer = tracers[own ? nextOwnTracer : OWN_TRACERS + nextTracer]
     if (own) nextOwnTracer = (nextOwnTracer + 1) % OWN_TRACERS
     else nextTracer = (nextTracer + 1) % (TRACERS - OWN_TRACERS)
@@ -813,6 +909,8 @@ export function createRenderer(canvas, vertices, count) {
       tracer.to[i] = event[1 + i]
     }
     tracer.age = 0
+    tracer.life = heavy ? SNIPER_TRACER_SECONDS : TRACER_SECONDS
+    tracer.width = heavy ? 0.032 : 0.016
   }
 
   function killPlayer(event, players) {
@@ -841,16 +939,18 @@ export function createRenderer(canvas, vertices, count) {
       burst(10, x, y, z, 0, 0, 0, 0.3, 2.5, 0.03)
       return
     }
+    if (kind === 10) return // the pickup is gone from the next frame's list
     if (shooter >= 0 && !confirm) {
       if (shooter === slot) {
-        recoil = 1
+        const heavy = view[15] > 0
+        recoil = heavy ? 2.2 : 1
         flash = 1
         flashSeed = Math.random()
-        addTracer(true, ownMuzzle(view, zoom), event)
+        addTracer(true, ownMuzzle(view, zoom), event, heavy)
       } else if (players[shooter * PLAYER_FLOATS + 15] > 0) {
         bodies[shooter].flash = 1
         bodies[shooter].seed = Math.random()
-        addTracer(false, figureMuzzle(players, shooter), event)
+        addTracer(false, figureMuzzle(players, shooter), event, players[shooter * PLAYER_FLOATS + SNIPER] > 0)
       }
     }
     if (kind === 1) addSplat(x, y, z, nx, ny, nz)
@@ -860,9 +960,10 @@ export function createRenderer(canvas, vertices, count) {
     if (kind === 7) killPlayer(event, players)
   }
 
-  // Animates and packs the living players except "slot"; returns how many there are.
+  // Animates and packs the living players except "slot"; returns how many there are with each gun.
   function updateFigures(players, slot, seconds) {
-    let at = 0
+    let plain = 0
+    let heavy = 0
     for (let i = 0; i < PLAYERS; i++) {
       const body = bodies[i]
       const p = i * PLAYER_FLOATS
@@ -914,21 +1015,42 @@ export function createRenderer(canvas, vertices, count) {
       const leg = (thigh, knee) => THIGH * Math.cos(thigh) + SHIN * Math.cos(thigh - knee) + SOLE
       body.height = mix(Math.max(leg(legs[0], legs[1]), leg(legs[2], legs[3])), HIP + (CROUCH_HIP - HIP) * crouch)
 
-      figures[at] = players[p] + Math.sin(yaw) * CROUCH_BACK * crouch
-      figures[at + 1] = players[p + 1] + body.height
-      figures[at + 2] = players[p + 2] + Math.cos(yaw) * CROUCH_BACK * crouch
-      figures[at + 3] = yaw
-      figures[at + 4] = players[p + 7]
-      figures[at + 5] = torsoPitch(players[p + 7], body)
-      figures[at + 6] = body.legYaw
-      figures[at + 7] = players[p + 14]
-      figures.set(legs, at + 8)
+      const sniping = players[p + SNIPER] > 0
+      const out = sniping ? sniperFigures : figures
+      const at = (sniping ? heavy++ : plain++) * FIGURE_FLOATS
+      out[at] = players[p] + Math.sin(yaw) * CROUCH_BACK * crouch
+      out[at + 1] = players[p + 1] + body.height
+      out[at + 2] = players[p + 2] + Math.cos(yaw) * CROUCH_BACK * crouch
+      out[at + 3] = yaw
+      out[at + 4] = players[p + 7]
+      out[at + 5] = torsoPitch(players[p + 7], body)
+      out[at + 6] = body.legYaw
+      out[at + 7] = players[p + 14]
+      out.set(legs, at + 8)
       // Boots go along with the shins; crouched they are flat, except the one behind the knee.
-      figures[at + 12] = (legs[0] - legs[1]) * (1 - crouch)
-      figures[at + 13] = (legs[2] - legs[3]) * (1 - crouch) - 1.2 * (1 - walk) * crouch
-      at += FIGURE_FLOATS
+      out[at + 12] = (legs[0] - legs[1]) * (1 - crouch)
+      out[at + 13] = (legs[2] - legs[3]) * (1 - crouch) - 1.2 * (1 - walk) * crouch
     }
-    return at / FIGURE_FLOATS
+    return [plain, heavy]
+  }
+
+  // Each present pickup hovers and turns over its spot; returns how many there are.
+  function updatePickups(pickups) {
+    let count = 0
+    for (let i = 0; i < Math.min(pickups.length / PICKUP_FLOATS, PICKUPS); i++) {
+      const p = i * PICKUP_FLOATS
+      if (pickups[p + 3] !== 1) continue
+      const y = pickups[p + 1] + 0.4 + 0.06 * Math.sin(time * 2 + i)
+      const pulse = 0.5 + 0.5 * Math.sin(time * 3 + i)
+      const at = count * FIGURE_FLOATS
+      pickupFigures.fill(0, at, at + FIGURE_FLOATS)
+      // The arm bone's joint is a shoulder's height above the hip.
+      pickupFigures.set([pickups[p], y - SHOULDER, pickups[p + 2], time * 0.9 + i * 1.7], at)
+      pickupFigures[at + 7] = 0.12 * pulse
+      pickupGlows.set([pickups[p], y, pickups[p + 2], 0.5, 1, 1, 0.3 * pulse, 1], count * 8)
+      count++
+    }
+    return count
   }
 
   function resetGun() {
@@ -949,26 +1071,50 @@ export function createRenderer(canvas, vertices, count) {
       swayY += (limit(pitch / seconds * 0.12) - swayY) * follow
       bob += (Math.min(view[5] / 6, 1.4) * view[6] - bob) * follow
       stride += Math.min(view[5], 12) * seconds * 1.5
-      recoil *= Math.exp(-seconds * 13)
+      recoil *= Math.exp(-seconds * (sniper ? 8 : 13)) // a heavier gun settles slower
       lowered += ((view[14] > 0.2 ? 1 : 0) - lowered) * follow // back up just before it is done
       flash = Math.max(0, flash - seconds / FLASH_SECONDS)
     }
 
     const crouch = view[12]
+    // Working the bolt: the gun rolls its handle up into view and dips, and is back when it can fire.
+    const progress = boltProgress(view)
+    const working = progress < 1 ? Math.sin(Math.PI * smooth((progress - 0.06) / 0.9)) : 0
     // Aiming brings the sights in front of the eye and calms everything down.
     const hip = 1 - aim
     const calm = 1 - 0.8 * aim
-    const a = (0.1 + crouch * 0.025) * hip - swayX * 0.07 * calm
-    const b = 0.05 * hip - swayY * 0.06 * calm + recoil * 0.1 * calm - lowered * 0.5
-    const [sa, ca, sb, cb] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b)]
-    pose[0] = ca; pose[1] = 0; pose[2] = -sa
-    pose[4] = sa * sb; pose[5] = cb; pose[6] = ca * sb
-    pose[8] = sa * cb; pose[9] = -sb; pose[10] = ca * cb
-    pose[12] = 0.34 * Math.min(1, aspect / 1.5) * hip + (Math.sin(stride) * bob * 0.008 + swayX * 0.02) * calm
-    pose[13] = -0.32 * hip - SIGHT * aim + (Math.sin(stride * 2) * bob * 0.006 - swayY * 0.015) * calm - crouch * 0.015 * hip - lowered * 0.1
-    pose[14] = -0.42 + recoil * 0.055
+    const a = (0.1 + crouch * 0.025) * hip - swayX * 0.07 * calm + working * 0.08
+    const b = 0.05 * hip - swayY * 0.06 * calm + recoil * 0.1 * calm - lowered * 0.5 + working * 0.07
+    const c = working * 0.38 + (bump(progress, BOLT_OPEN + 0.02, 0.05) - bump(progress, BOLT_CLOSED + 0.01, 0.05)) * 0.04
+    const [sa, ca, sb, cb, sc, cc] = [Math.sin(a), Math.cos(a), Math.sin(b), Math.cos(b), Math.sin(c), Math.cos(c)]
+    // Turned by a and b, then rolled by c around the gun's own length.
+    const right = [ca, 0, -sa]
+    const up = [sa * sb, cb, ca * sb]
     for (let i = 0; i < 3; i++) {
-      muzzle[i] = pose[i] * MUZZLE[0] + pose[4 + i] * MUZZLE[1] + pose[8 + i] * MUZZLE[2] + pose[12 + i]
+      pose[i] = right[i] * cc + up[i] * sc
+      pose[4 + i] = up[i] * cc - right[i] * sc
+    }
+    pose[8] = sa * cb; pose[9] = -sb; pose[10] = ca * cb
+    pose[12] = 0.34 * Math.min(1, aspect / 1.5) * hip + (Math.sin(stride) * bob * 0.008 + swayX * 0.02) * calm - working * 0.05
+    pose[13] = -0.32 * hip - (sniper ? SNIPER_SIGHT : SIGHT) * aim + (Math.sin(stride * 2) * bob * 0.006 - swayY * 0.015) * calm - crouch * 0.015 * hip - lowered * 0.1 - working * 0.05
+    pose[14] = -0.42 + recoil * 0.055 + working * 0.03
+    moveBolt(progress)
+    const end = sniper ? SNIPER_MUZZLE : MUZZLE
+    for (let i = 0; i < 3; i++) {
+      muzzle[i] = pose[i] * end[0] + pose[4 + i] * end[1] + pose[8 + i] * end[2] + pose[12 + i]
+    }
+  }
+
+  // The bolt in the gun's pose: turned up around its axis, then pulled back along the gun.
+  function moveBolt(progress) {
+    const turn = boltTurn(progress) * 1.1
+    const [s, c] = [Math.sin(turn), Math.cos(turn)]
+    const local = [BOLT_Y * s, BOLT_Y * (1 - c), boltPull(progress) * BOLT_BACK]
+    for (let i = 0; i < 3; i++) {
+      boltPose[i] = pose[i] * c + pose[4 + i] * s
+      boltPose[4 + i] = pose[4 + i] * c - pose[i] * s
+      boltPose[8 + i] = pose[8 + i]
+      boltPose[12 + i] = pose[12 + i] + pose[i] * local[0] + pose[4 + i] * local[1] + pose[8 + i] * local[2]
     }
   }
 
@@ -995,13 +1141,13 @@ export function createRenderer(canvas, vertices, count) {
       at += STREAK_FLOATS
     }
     for (const t of tracers) {
-      const age = t.age / TRACER_SECONDS
+      const age = t.age / t.life
       if (age >= 1) continue
       for (let i = 0; i < 3; i++) {
         streaks[at + i] = t.from[i] + (t.to[i] - t.from[i]) * age * age
         streaks[at + 4 + i] = t.to[i]
       }
-      streaks[at + 3] = 0.016 * (1 - age)
+      streaks[at + 3] = t.width * (1 - age)
       streaks[at + 7] = 1
       at += STREAK_FLOATS
       t.age += seconds // after packing, so that every tracer is drawn at least once
@@ -1020,23 +1166,32 @@ export function createRenderer(canvas, vertices, count) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 
-  function draw({ camera, view, players, targets, slot, seconds, aim }) {
+  // pickups may be missing, from a server without them.
+  function draw({ camera, view, players, targets, pickups = [], slot, seconds, aim }) {
     const step = Math.min(seconds, 0.1)
     const alive = slot >= 0 && view[10] > 0
     if (!alive || slot !== lastSlot) resetGun()
     lastSlot = slot
+    sniper = view[15] > 0
     time += step
     const shownFlash = flash
     if (alive) moveGun(view, step, aim)
-    const figureCount = updateFigures(players, slot, step)
+    const [figureCount, sniperFigureCount] = updateFigures(players, slot, step)
+    const pickupCount = updatePickups(pickups)
     const streakCount = updateStreaks(step)
     const targetCount = Math.min(targets.length >> 3, 10)
 
     gl.bindBuffer(gl.ARRAY_BUFFER, targetBuffer)
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, targets, 0, targetCount * 8)
-    if (figureCount) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, figureBuffer)
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, figures, 0, figureCount * FIGURE_FLOATS)
+    for (const [id, data, used, floats] of [
+      [figureBuffer, figures, figureCount, FIGURE_FLOATS],
+      [sniperFigureBuffer, sniperFigures, sniperFigureCount, FIGURE_FLOATS],
+      [pickupBuffer, pickupFigures, pickupCount, FIGURE_FLOATS],
+      [pickupGlowBuffer, pickupGlows, pickupCount, 8],
+    ]) {
+      if (!used) continue
+      gl.bindBuffer(gl.ARRAY_BUFFER, id)
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, used * floats)
     }
     if (streakCount) {
       gl.bindBuffer(gl.ARRAY_BUFFER, streakBuffer)
@@ -1061,6 +1216,10 @@ export function createRenderer(canvas, vertices, count) {
     gl.useProgram(figure.program)
     gl.bindVertexArray(figureArray)
     gl.drawArraysInstanced(gl.TRIANGLES, 0, figureVertices.length / 12, figureCount)
+    gl.bindVertexArray(sniperFigureArray)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, sniperFigureVertices.length / 12, sniperFigureCount)
+    gl.bindVertexArray(pickupArray)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, pickupVertices.length / 12, pickupCount)
 
     gl.useProgram(target.program)
     gl.bindVertexArray(targetArray)
@@ -1080,8 +1239,13 @@ export function createRenderer(canvas, vertices, count) {
     gl.disable(gl.POLYGON_OFFSET_FILL)
 
     gl.useProgram(glow.program)
+    gl.uniform3f(glow.uniforms.tint, 0.863, 0.122, 0.227)
     gl.bindVertexArray(glowArray)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, targetCount)
+    // Pickups glow faintly white, to be found in the dark.
+    gl.uniform3f(glow.uniforms.tint, 0.6, 0.6, 0.62)
+    gl.bindVertexArray(pickupGlowArray)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, pickupCount)
 
     gl.useProgram(streak.program)
     gl.bindVertexArray(streakArray)
@@ -1100,8 +1264,8 @@ export function createRenderer(canvas, vertices, count) {
       body.flash -= step / FLASH_SECONDS
     }
 
-    // The gun gets a fresh depth buffer, so walls never cut into it.
-    if (alive) {
+    // The gun gets a fresh depth buffer, so walls never cut into it. Through the scope it is out of sight.
+    if (alive && !(sniper && aim > SCOPED)) {
       gl.depthMask(true)
       gl.disable(gl.BLEND)
       gl.enable(gl.CULL_FACE)
@@ -1110,8 +1274,13 @@ export function createRenderer(canvas, vertices, count) {
       gl.uniformMatrix4fv(gun.uniforms.projection, false, projection)
       gl.uniformMatrix4fv(gun.uniforms.pose, false, pose)
       gl.uniform1f(gun.uniforms.flash, shownFlash)
-      gl.bindVertexArray(gunArray)
-      gl.drawArrays(gl.TRIANGLES, 0, gunVertices.length / 12)
+      gl.bindVertexArray(sniper ? sniperArray : gunArray)
+      gl.drawArrays(gl.TRIANGLES, 0, (sniper ? sniperVertices : gunVertices).length / 12)
+      if (sniper) {
+        gl.uniformMatrix4fv(gun.uniforms.pose, false, boltPose)
+        gl.bindVertexArray(boltArray)
+        gl.drawArrays(gl.TRIANGLES, 0, boltVertices.length / 12)
+      }
 
       gl.disable(gl.CULL_FACE)
       gl.enable(gl.BLEND)
@@ -1123,6 +1292,7 @@ export function createRenderer(canvas, vertices, count) {
       }
     }
 
+    if (!grainy) return
     gl.disable(gl.DEPTH_TEST)
     gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR)
     gl.useProgram(grain.program)

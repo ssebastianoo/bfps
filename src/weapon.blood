@@ -13,6 +13,16 @@ pub const LEG_DAMAGE: f32 = 5.0
 pub const FULL_RANGE: f32 = 25.0
 pub const WEAK_RANGE: f32 = 75.0
 pub const WEAK_PART: f32 = 0.25
+
+/// The sniper rifle from a pickup: slow, strong at any distance, and gone after `SNIPER_SECONDS`.
+pub const SNIPER_SECONDS: f32 = 60.0
+pub const SNIPER_RANGE: f32 = 150.0
+pub const SNIPER_SHOT_SECONDS: f32 = 1.0
+pub const SNIPER_MAGAZINE: f32 = 5.0
+pub const SNIPER_RELOAD_SECONDS: f32 = 2.5
+pub const SNIPER_HEAD_DAMAGE: f32 = 100.0
+pub const SNIPER_BODY_DAMAGE: f32 = 75.0
+pub const SNIPER_LEG_DAMAGE: f32 = 40.0
 /// These follow the figure in web/render.js: the head's height, and the hips' height above the feet.
 const HEAD_SIZE: f32 = 0.3
 const HIP: f32 = 0.9
@@ -27,8 +37,10 @@ pub const EVENT_RESPAWN: f32 = 5.0
 pub const EVENT_WOUND: f32 = 6.0
 pub const EVENT_KILL: f32 = 7.0
 pub const EVENT_SPAWN: f32 = 8.0
+/// 9 is the page's own guess of a shot.
+pub const EVENT_PICKUP: f32 = 10.0
 
-/// `target` is a target index; `shooter` and `victim` are player slots. -1 means none.
+/// `target` is a target index, or a pickup's for `EVENT_PICKUP`; `shooter` and `victim` are player slots. -1 means none.
 @repr(C)
 @derive(Copy)
 pub struct Event {
@@ -58,14 +70,38 @@ pub fn Event.write(e: Event, mut out: [f32], at: u64) {
     out[at + 9] = e.victim
 }
 
+pub fn Player.has_sniper(p: Player) -> bool { p.sniper > 0.0 }
+
+pub fn Player.magazine(p: Player) -> f32 { if p.has_sniper() { SNIPER_MAGAZINE } else { MAGAZINE } }
+
+/// How far a shot of this gun reaches.
+pub fn weapon_range(sniper: f32) -> f32 { if sniper > 0.0 { SNIPER_RANGE } else { RANGE } }
+
+/// Takes up a picked up sniper rifle, loaded and ready.
+pub fn Player.take_sniper(mut p: Player) {
+    p.sniper = SNIPER_SECONDS
+    p.ammo = SNIPER_MAGAZINE
+    p.reload_in = 0.0
+    p.cooldown = 0.0
+}
+
 /// Runs the gun for one step and returns whether it fires. Firing an empty magazine reloads.
 pub fn Player.trigger(mut p: Player, fire: bool, reload: bool) -> bool {
+    // Here, inside the step, so that prediction runs out of time with the server.
+    if p.sniper > 0.0 {
+        p.sniper = std.f32.max(p.sniper - STEP_SECONDS, 0.0)
+        if p.sniper == 0.0 {
+            p.ammo = MAGAZINE
+            p.reload_in = 0.0
+            p.cooldown = 0.0
+        }
+    }
     if p.reload_in > 0.0 {
         p.reload_in = std.f32.max(p.reload_in - STEP_SECONDS, 0.0)
-        if p.reload_in == 0.0 { p.ammo = MAGAZINE }
+        if p.reload_in == 0.0 { p.ammo = p.magazine() }
         return false
     }
-    if reload && p.ammo < MAGAZINE {
+    if reload && p.ammo < p.magazine() {
         p.start_reload()
         return false
     }
@@ -74,7 +110,8 @@ pub fn Player.trigger(mut p: Player, fire: bool, reload: bool) -> bool {
     if p.cooldown > 0.0 { return false }
     // Time left over from the wait counts towards the next shot, so held fire keeps its rate.
     let spare = if waiting { p.cooldown } else { 0.0 }
-    p.cooldown = if fire { SHOT_SECONDS + spare } else { 0.0 }
+    let wait = if p.has_sniper() { SNIPER_SHOT_SECONDS } else { SHOT_SECONDS }
+    p.cooldown = if fire { wait + spare } else { 0.0 }
     if fire && p.ammo <= 0.0 {
         p.start_reload()
         return false
@@ -85,7 +122,7 @@ pub fn Player.trigger(mut p: Player, fire: bool, reload: bool) -> bool {
 
 /// A reload takes longer than the wait between shots, so that wait is over too.
 fn Player.start_reload(mut p: Player) {
-    p.reload_in = RELOAD_SECONDS
+    p.reload_in = if p.has_sniper() { SNIPER_RELOAD_SECONDS } else { RELOAD_SECONDS }
     p.cooldown = 0.0
 }
 
@@ -105,11 +142,11 @@ pub const MAX_PLAYERS: u64 = 50
 /// The players' slots, then the targets.
 pub const BODY_COUNT: u64 = MAX_PLAYERS + TARGET_COUNT
 
-/// What one shot hits first: the world, a player other than `shooter`, a target, or nothing.
-pub fn trace(eye: math.Vec3, dir: math.Vec3, shooter: u64, bodies: [Body]) -> Event {
-    let nearest = RANGE
+/// What one shot hits first within `range`: the world, a player other than `shooter`, a target, or nothing.
+pub fn trace(eye: math.Vec3, dir: math.Vec3, range: f32, shooter: u64, bodies: [Body]) -> Event {
+    let nearest = range
     let shot = Event { kind: EVENT_MISS, shooter: shooter.to_f32(), ..NO_EVENT }
-    if ray_world(eye, dir, RANGE) is .Some(hit) {
+    if ray_world(eye, dir, range) is .Some(hit) {
         nearest = hit.distance
         shot.kind = EVENT_WORLD
         shot.normal = hit.normal
@@ -144,7 +181,8 @@ fn strength(distance: f32) -> f32 {
 }
 
 /// How much `shot` hurts the player it hit, whose body was `b`. Always a whole number.
-pub fn shot_damage(shot: Event, eye: math.Vec3, dir: math.Vec3, b: Body) -> f32 {
+/// The sniper rifle loses no strength with distance.
+pub fn shot_damage(shot: Event, eye: math.Vec3, dir: math.Vec3, b: Body, sniper: bool) -> f32 {
     let distance = eye.distance(shot.position)
     // The hit volume is wider than the figure, so a slanted shot enters it above or below what it
     // is aimed at. Its height at the middle of the body tells; from right above it is the head.
@@ -155,14 +193,20 @@ pub fn shot_damage(shot: Event, eye: math.Vec3, dir: math.Vec3, b: Body) -> f32 
     }
     let height = eye.y + dir.y * middle - b.at.y
     let top = PLAYER_HEIGHT - CROUCH_DROP * b.crouch
-    let full = if shot.normal == math.Vec3.Y || height >= top - HEAD_SIZE {
-        HEAD_DAMAGE
-    } else if height >= std.f32.lerp(HIP, CROUCH_HIP, b.crouch) {
-        BODY_DAMAGE
+    let damage = if sniper {
+        [SNIPER_HEAD_DAMAGE, SNIPER_BODY_DAMAGE, SNIPER_LEG_DAMAGE]
     } else {
-        LEG_DAMAGE
+        [HEAD_DAMAGE, BODY_DAMAGE, LEG_DAMAGE]
     }
-    std.f32.floor(full * strength(distance) + 0.5)
+    let part: u64 = if shot.normal == math.Vec3.Y || height >= top - HEAD_SIZE {
+        0
+    } else if height >= std.f32.lerp(HIP, CROUCH_HIP, b.crouch) {
+        1
+    } else {
+        2
+    }
+    if sniper { return damage[part] }
+    std.f32.floor(damage[part] * strength(distance) + 0.5)
 }
 
 /// The bodies in PLAYERS and TARGETS records, as a client sees them.

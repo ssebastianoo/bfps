@@ -1,0 +1,83 @@
+/// Sniper rifles lying on the ground: placement, taking and coming back.
+namespace blood_fps
+
+pub const PICKUP_COUNT: u64 = 4
+pub const PICKUP_SECONDS: f32 = 20.0
+/// How close the middle of a body has to come, flat, to take one.
+pub const PICKUP_REACH: f32 = 1.0
+/// How high above the ground a pickup reaches.
+pub const PICKUP_HEIGHT: f32 = 0.3
+/// Between pickups, and from where one lay before.
+const PICKUP_GAP: f32 = 8.0
+
+@repr(C)
+@derive(Copy)
+pub struct Pickup {
+    /// On the ground.
+    pub at: math.Vec3
+    pub present: bool
+    /// Seconds until a taken one comes back.
+    pub back_in: f32
+}
+
+pub const NO_PICKUP: Pickup = Pickup { at: math.Vec3.ZERO, present: false, back_in: 0.0 }
+
+/// Whether pickup `i` can lie at `at`: room for a body, nobody standing there, and not where it or another one is.
+/// At first each "was" at the centre, so none starts there.
+fn Match.pickup_fits(m: Match, i: u64, at: math.Vec3) -> bool {
+    if at.length() > SPAWN_REACH { return false }
+    let box = body_at(at, 0.0)
+    for a in 0..3u64 {
+        box.min[a] -= BLOCK_GAP
+        box.max[a] += BLOCK_GAP
+    }
+    if hits_block(box) { return false }
+    for p in m.players {
+        if p.is_alive() && at.distance(p.pos) < PLAYER_GAP { return false }
+    }
+    for j in 0..PICKUP_COUNT {
+        if (j == i || m.pickups[j].present) && at.distance(m.pickups[j].at) < PICKUP_GAP { return false }
+    }
+    true
+}
+
+/// Puts pickup `i` at a random free place. If every try fails it stays away until the next tick.
+pub fn Match.place_pickup(mut m: Match, i: u64) -> bool {
+    for n in 0..SPAWN_TRIES {
+        let x = between(mut m.random, -SPAWN_REACH, SPAWN_REACH)
+        let z = between(mut m.random, -SPAWN_REACH, SPAWN_REACH)
+        let at = math.Vec3.new(x, 0.0, z)
+        if m.pickup_fits(i, at) {
+            m.pickups[i] = Pickup { at, present: true, back_in: 0.0 }
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the player can take a pickup lying at `at`: alive, without a sniper rifle, and standing on it.
+fn Player.reaches(p: Player, at: math.Vec3) -> bool {
+    let flat = math.Vec3.new(p.pos.x - at.x, 0.0, p.pos.z - at.z)
+    let top = p.pos.y + PLAYER_HEIGHT - CROUCH_DROP * p.crouch
+    p.is_alive() && !p.has_sniper() && flat.length() <= PICKUP_REACH
+        && p.pos.y <= at.y + PICKUP_HEIGHT && top >= at.y
+}
+
+/// Gives pickup `i` to whoever reaches it first, or counts down to its return.
+pub fn Match.tick_pickup(mut m: Match, i: u64) {
+    if !m.pickups[i].present {
+        m.pickups[i].back_in -= STEP_SECONDS
+        if m.pickups[i].back_in <= 0.0 { m.place_pickup(i) }
+        return
+    }
+    let at = m.pickups[i].at
+    for slot in 0..MAX_PLAYERS {
+        if m.players[slot].reaches(at) {
+            m.players[slot].take_sniper()
+            m.pickups[i].present = false
+            m.pickups[i].back_in = PICKUP_SECONDS
+            m.emit(Event { kind: EVENT_PICKUP, position: at, target: i.to_f32(), victim: slot.to_f32(), ..NO_EVENT })
+            return
+        }
+    }
+}

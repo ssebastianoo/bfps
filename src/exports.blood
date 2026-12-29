@@ -35,14 +35,14 @@ pub fn export_camera(
 
 @export("fps_trace")
 pub fn export_trace(
-    x: f32, y: f32, z: f32, yaw: f32, pitch: f32,
+    x: f32, y: f32, z: f32, yaw: f32, pitch: f32, sniper: f32,
     self_slot: u32, players: [f32], targets: [f32], mut out: [f32],
 ) {
     if out.len() < EVENT_FLOATS { return }
     let bodies = [NO_BODY; 60]
     read_bodies(players, targets, mut bodies)
     let dir = look_dir(wrap_yaw(finite(yaw)), clamp_pitch(finite(pitch)))
-    trace(finite_vec(x, y, z), dir, self_slot.to_u64(), bodies).write(mut out, 0)
+    trace(finite_vec(x, y, z), dir, weapon_range(finite(sniper)), self_slot.to_u64(), bodies).write(mut out, 0)
 }
 
 @export("fps_clear")

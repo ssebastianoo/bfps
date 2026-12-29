@@ -1,7 +1,7 @@
 /// The binary snapshots. web/net.js describes the format and has to scale the same way.
 namespace server
 
-/// 16 bits have to reach the arena's edge, at 120 m.
+/// 16 bits have to reach the arena's edge, at 84 m.
 const METRES: f64 = 250.0
 const SPEED: f64 = 8.0
 const YAW: f64 = 10430.219195527361
@@ -20,7 +20,7 @@ fn put_16(mut out: std.bytes.Bytes, x: f32, scale: f64) { out.push_u16_le((scale
 
 fn put_f32(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
 
-/// The part that is the same for everyone: players, targets and events.
+/// The part that is the same for everyone: players, targets, pickups and events.
 pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
     let count: u8 = 0
     for p in m.players {
@@ -41,6 +41,8 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
             put_16(mut out, p.deaths, 1.0)
             put_8(mut out, p.flash, PART)
             put_8(mut out, p.crouch, PART)
+            // Only whether: the seconds left are nobody else's business.
+            out.push_byte(if p.has_sniper() { 1 } else { 0 })
         }
     }
     for t in m.targets {
@@ -50,6 +52,10 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
         out.push_byte(t.health.to_u8())
         put_8(mut out, t.flash, PART)
         put_16(mut out, std.f32.min(t.age, 655.35), AGE)
+    }
+    for k in m.pickups {
+        for x in [k.at.x, k.at.y, k.at.z] { put_16(mut out, x, METRES) }
+        out.push_byte(if k.present { 1 } else { 0 })
     }
     out.push_byte(m.event_count.to_u8())
     for i in 0..m.event_count.to_u64() {
@@ -65,7 +71,7 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
 pub fn put_own(mut out: std.bytes.Bytes, tick: u64, handled: u64, p: blood_fps.Player) {
     out.push_u32_le((tick & 0xffffffff).to_u32())
     out.push_u32_le((handled & 0xffffffff).to_u32())
-    let record: [f32; 19] = [0.0; 19]
+    let record: [f32; 20] = [0.0; 20]
     p.write(mut record, 0)
     for x in record { put_f32(mut out, x) }
 }

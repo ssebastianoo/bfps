@@ -57,7 +57,9 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 - **aim high.** you have 100 health. a hit takes 35 from the head, 20 from the body and 5 from the legs.
 - **get close.** past 25 metres shots lose strength, down to a quarter at 75.
 - **20 bullets**, then you reload. it takes a second and a half, and shooting with an empty magazine starts it too.
-- **drops heal.** three hits burst a red drop and give you 25 health. they do not count for the score.
+- **drops heal.** three hits burst a red drop and give you 30 health. they do not count for the score.
+- **kills heal too**, by 10.
+- **snipers lie around.** walk over one to take it. it lasts a minute: five rounds, one a second. a head shot kills, the body takes 75, one shot bursts a drop, and aiming zooms in further.
 - **three seconds** after dying you are back, away from the others.
 - **blocks stop shots.** crouching makes you smaller, and slow.
 - **the menu does not pause.** you can still be shot.
@@ -72,7 +74,7 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 | **click** | shoot, or hold |
 | **right click** | aim, hold. you see further, but cannot sprint |
 | **r** | reload |
-| **space** | jump |
+| **space** | jump. stairs need none |
 | **shift** | sprint |
 | **c, ctrl** | crouch, hold |
 | **enter, t** | chat |
@@ -81,6 +83,8 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 | **esc** | menu |
 
 on Windows and Linux, ctrl+w closes the tab. crouch with c.
+
+esc opens the menu: resume, scores, settings and controls. settings has volume, mute, look sensitivity and graphics: low, medium or high. this browser keeps them.
 
 ### on phones and tablets
 
@@ -94,7 +98,7 @@ on Windows and Linux, ctrl+w closes the tab. crouch with c.
 | **chat, menu** | tap |
 | **scores** | tap on, tap off |
 
-mute is in the menu. hold the phone sideways to see more.
+mute is in the menu's settings. hold the phone sideways to see more.
 
 ### as an app
 
@@ -132,7 +136,10 @@ this needs https, or localhost.
 | `web/touch.js` | stick, buttons and looking around on touch screens |
 | `web/net.js` | connection, prediction and interpolation |
 | `web/render.js` | WebGL 2 renderer and effects |
-| `web/hud.js` | health, bullets, scores, kill feed, chat and name tags |
+| `web/hud.js` | health, bullets, sniper time and scope, scores, kill feed, chat and name tags |
+| `web/menu.js` | the menu's pages: home, scores, settings and controls |
+| `web/settings.js` | the settings page: volume, sensitivity and graphics |
+| `web/minimap.js` | the minimap: blocks, drops and snipers around you, without the other players |
 | `web/audio.js` | synthesized sounds |
 | `web/favicon.png` | the tab icon: a drop drawn by `web/render.js`, with a glow added |
 | `web/manifest.webmanifest`, `web/icon-*.png` | what browsers need to install the game as an app |

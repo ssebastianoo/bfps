@@ -1,11 +1,13 @@
-// Everything drawn over the game in HTML: health, bullets and score, hit marker, damage, deaths, kill feed, chat, name tags and scoreboard.
+// Everything drawn over the game in HTML: health, bullets and score, sniper time and scope, hit marker, damage, deaths, kill feed, chat,
+// name tags, minimap and scoreboard.
 // Names and messages come from other players, so they only ever go through textContent.
 
 import { PLAYERS, PLAYER_FLOATS } from './net.js'
+import { BOLT_CLOSED, boltJolt } from './render.js'
 
 const HIT = { size: 1, width: 2.5, duration: 160 }
 const KILL = { size: 1.5, width: 4, duration: 380 }
-const TAG_RANGE = 40
+const TAG_RANGE = 80
 const TAG_HEIGHT = 2.05
 const HEAD_HEIGHT = 1.6
 const CROUCH_DROP = 0.6
@@ -16,6 +18,9 @@ const CHAT_MS = 10000
 const BOARD_COLUMNS = 3
 const BOARD_ROWS = 17 // per column, before another one starts
 const BOARD_COLUMN_WIDTH = 230
+const TOAST_MS = 1400
+const SNIPER_RELOAD = 2.5 // must match SNIPER_RELOAD_SECONDS in src/weapon.blood
+const SCOPE_JOLT = 150 // vmin per radian the scope moves with the gun
 
 const element = (id) => document.getElementById(id)
 
@@ -29,12 +34,18 @@ function nameElement(name, own) {
   return stamp
 }
 
-// isClear(ax, ay, az, bx, by, bz) tells whether no block is between two points.
-export function createHud(isClear) {
+// isClear(ax, ay, az, bx, by, bz) tells whether no block is between two points; drawMap(frame) draws the minimap.
+export function createHud(isClear, drawMap) {
   const hud = element('hud')
   const aim = element('aim')
   const marker = element('marker')
   const crosshair = aim.querySelector('.crosshair')
+  const scope = element('scope')
+  const cycle = element('cycle')
+  const cycleFill = cycle.querySelector('.fill')
+  let bolt = 1 // from setAim
+  let cycled
+  const toast = element('toast')
   const vignette = element('vignette')
   const dead = element('dead')
   const feed = element('feed')
@@ -52,6 +63,7 @@ export function createHud(isClear) {
   })
   const shown = {}
   let flash
+  let toasted
   let killerName = ''
   let roster = []
   // The size of the canvas, not of the window: on phones they differ while bars move or the screen turns.
@@ -84,6 +96,13 @@ export function createHud(isClear) {
       { opacity: 1, strokeWidth: width, offset: 0.4 },
       { opacity: 0, strokeWidth: width, transform: `scale(${end})` },
     ], duration)
+  }
+
+  function showToast() {
+    toasted?.cancel()
+    toast.hidden = false
+    toasted = toast.animate([{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], TOAST_MS)
+    toasted.onfinish = () => { toast.hidden = true }
   }
 
   function addToFeed(shooter, victim, slot) {
@@ -147,6 +166,28 @@ export function createHud(isClear) {
     change('cause', killerName, () => { element('cause').hidden = !killerName })
     setText('killer', killerName)
     setText('countdown', Math.max(1, Math.ceil(seconds)))
+  }
+
+  // While the sniper cannot fire, a ring round the crosshair fills up; when it can, the ring springs out.
+  function updateCycle(view) {
+    const reload = view[10] === 1 && view[15] > 0 && view[14] > 0 ? 1 - Math.min(view[14] / SNIPER_RELOAD, 1) : 1
+    const ready = Math.min(bolt, reload)
+    change('cycle', Math.round(ready * 200) / 200, (now, before = 1) => {
+      cycleFill.style.strokeDashoffset = 1 - now
+      if (now < 1) {
+        cycled?.cancel()
+        cycle.hidden = false
+        return
+      }
+      if (cycle.hidden) return
+      // Done: springs out, unless it ended early by dying or the sniper running out.
+      if (before < 0.8 || reducedMotion.matches) {
+        cycle.hidden = true
+        return
+      }
+      cycled = cycle.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(1.4)' }], { duration: 220, easing: 'ease-out' })
+      cycled.onfinish = () => { cycle.hidden = true }
+    })
   }
 
   function updateTags({ view, players, slot }, camera) {
@@ -216,11 +257,17 @@ export function createHud(isClear) {
         { background: '#fff0', color: '#fff', boxShadow: '0 0 0 3px #fff0' },
       ], { duration: 900, easing: 'ease-in' })
     },
+    // Fire pressed while the sniper is still working: the ring answers.
+    onDryFire() {
+      if (cycle.hidden || reducedMotion.matches) return
+      cycleFill.animate([{ strokeWidth: 3.5 }, { strokeWidth: 1.5 }], { duration: 200, easing: 'ease-out' })
+    },
     onEvent(event, slot) {
       const [kind] = event
       const confirmed = event[10] === 1
       if (confirmed && (kind === 3 || kind === 6)) mark(HIT)
       if (confirmed && (kind === 4 || kind === 7)) mark(KILL)
+      if (kind === 10 && event[9] === slot) showToast()
       if (kind !== 7) return
       addToFeed(event[8], event[9], slot)
       if (event[9] === slot) killerName = names[event[8]]
@@ -233,8 +280,16 @@ export function createHud(isClear) {
       updateHealth(view[9])
       updateDeath(view[10] === 1, view[11])
       setText('ammo', view[13])
+      // Seconds left with a sniper; servers without them send none.
+      change('sniper', view[10] === 1 && view[15] > 0 ? Math.ceil(view[15]) : 0, (now) => {
+        element('sniper-left').hidden = !now
+        element('sniper').textContent = now
+      })
       change('reloading', view[10] === 1 && view[14] > 0, (now) => { element('reloading').hidden = !now })
-      if (!hud.hidden) updateTags(frame, camera)
+      updateCycle(view)
+      if (hud.hidden) return
+      updateTags(frame, camera)
+      drawMap(frame)
     },
     setRoster(list) {
       for (const { slot, name } of list) {
@@ -244,11 +299,23 @@ export function createHud(isClear) {
       roster = list
       renderBoard()
     },
-    // Down the sights a dot takes the place of the crosshair.
-    setAim(value) {
-      change('aim', value.toFixed(2), (now) => {
-        crosshair.style.opacity = 1 - now
-        element('dot').style.opacity = now
+    // Down the sights a dot takes the place of the crosshair. With a sniper the scope fades in at the end and takes the dot's.
+    // "progress" is how far the bolt is worked: the scope jolts with it, and stays dim until the bolt is closed.
+    setAim(value, sniper, progress = 1) {
+      bolt = progress
+      const scoped = sniper ? Math.min(Math.max((value - 0.5) / 0.2, 0), 1) : 0
+      change('aim', `${value.toFixed(2)} ${scoped.toFixed(2)}`, () => {
+        crosshair.style.opacity = 1 - value
+        element('dot').style.opacity = value * (1 - scoped)
+        scope.style.opacity = scoped
+        scope.hidden = !scoped
+      })
+      const [yaw, pitch] = scoped ? boltJolt(progress) : [0, 0]
+      const dim = scoped && progress < BOLT_CLOSED ? 0.35 * Math.min(1, (BOLT_CLOSED - progress) / 0.08) : 0
+      change('jolt', `${(yaw * SCOPE_JOLT).toFixed(2)} ${(-pitch * SCOPE_JOLT).toFixed(2)} ${dim.toFixed(2)}`, (now) => {
+        const [x, y, shade] = now.split(' ')
+        scope.style.transform = `translate(${x}vmin, ${y}vmin)`
+        scope.style.setProperty('--dim', shade)
       })
     },
     setMuted(value) {

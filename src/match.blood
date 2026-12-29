@@ -2,7 +2,9 @@
 namespace blood_fps
 
 /// Health for bursting a target.
-pub const BURST_HEALTH: f32 = 25.0
+pub const BURST_HEALTH: f32 = 30.0
+/// Health for a kill.
+pub const KILL_HEALTH: f32 = 10.0
 pub const PLAYER_RESPAWN_SECONDS: f32 = 3.0
 /// A spawn at least this far from every living player is as good as any.
 const SPAWN_FAR: f32 = 30.0
@@ -21,6 +23,7 @@ pub const MAX_EVENTS: u64 = 128
 pub struct Match {
     pub players: [Player; 50]
     pub targets: [Target; 10]
+    pub pickups: [Pickup; 4]
     /// Which life each body is on; 0 while dead or unused.
     pub lives: [u32; 60]
     pub last_life: u32
@@ -37,6 +40,7 @@ pub fn Match.new(seed: u32) -> Match {
     let m = Match {
         players: [NO_PLAYER; 50]
         targets: [NO_TARGET; 10]
+        pickups: [NO_PICKUP; 4]
         lives: [0; 60]
         last_life: 0
         history: [NO_BODY; 1500]
@@ -46,6 +50,7 @@ pub fn Match.new(seed: u32) -> Match {
         random: seed
     }
     for i in 0..TARGET_COUNT { m.respawn_target(i) }
+    for i in 0..PICKUP_COUNT { m.place_pickup(i) }
     m
 }
 
@@ -139,17 +144,17 @@ fn Match.shoot(mut m: Match, slot: u64, rewind: f32) -> Shot {
     for i in 0..BODY_COUNT { bodies[i] = m.body_ago(i, ago) }
     let p = m.players[slot]
     let dir = look_dir(p.yaw, p.pitch)
-    let shot = trace(p.eye(), dir, slot, bodies)
+    let shot = trace(p.eye(), dir, weapon_range(p.sniper), slot, bodies)
     let seen = [NO_BODY; 3]
     if shot.kind == EVENT_HIT {
-        shot.kind = m.damage_target(shot.target.to_u64())
+        shot.kind = m.damage_target(shot.target.to_u64(), p.has_sniper())
         if shot.kind == EVENT_BURST {
             m.players[slot].health = std.f32.min(p.health + BURST_HEALTH, PLAYER_HEALTH)
         }
     } else if shot.kind == EVENT_WOUND {
         let victim = shot.victim.to_u64()
         for i in 0..3u64 { seen[i] = m.body_ago(victim, ago + i.to_f32()) }
-        shot.kind = m.damage_player(slot, victim, shot_damage(shot, p.eye(), dir, bodies[victim]))
+        shot.kind = m.damage_player(slot, victim, shot_damage(shot, p.eye(), dir, bodies[victim], p.has_sniper()))
     }
     m.emit(shot)
     Shot { event: shot, seen }
@@ -185,10 +190,10 @@ fn Match.recorded(m: Match, i: u64, back: u64) -> Body {
     if then.life == now.life { then } else { NO_BODY }
 }
 
-/// Takes one health from target `i` and returns the event kind.
-fn Match.damage_target(mut m: Match, i: u64) -> f32 {
+/// Takes one health from target `i`, or all of it for a sniper, and returns the event kind.
+fn Match.damage_target(mut m: Match, i: u64, sniper: bool) -> f32 {
     m.targets[i].flash = 1.0
-    m.targets[i].health -= 1
+    m.targets[i].health = if sniper { 0 } else { m.targets[i].health - 1 }
     if m.targets[i].health > 0 { return EVENT_HIT }
     m.targets[i].respawn_in = RESPAWN_SECONDS
     m.lives[MAX_PLAYERS + i] = 0
@@ -202,16 +207,19 @@ fn Match.damage_player(mut m: Match, shooter: u64, victim: u64, damage: f32) -> 
     if m.players[victim].health > 0.0 { return EVENT_WOUND }
     m.players[victim].health = 0.0
     m.players[victim].vel = math.Vec3.ZERO
+    m.players[victim].sniper = 0.0
     m.players[victim].respawn_in = PLAYER_RESPAWN_SECONDS
     m.players[victim].deaths += 1.0
     m.players[shooter].kills += 1.0
+    m.players[shooter].health = std.f32.min(m.players[shooter].health + KILL_HEALTH, PLAYER_HEALTH)
     m.lives[victim] = 0
     EVENT_KILL
 }
 
-/// One world step: targets, flashes and respawns, then everyone's place goes into the history.
+/// One world step: targets, pickups, flashes and respawns, then everyone's place goes into the history.
 pub fn Match.tick(mut m: Match) {
     for i in 0..TARGET_COUNT { m.tick_target(i) }
+    for i in 0..PICKUP_COUNT { m.tick_pickup(i) }
     for i in 0..MAX_PLAYERS {
         if m.players[i].active != 0.0 {
             m.players[i].flash = std.f32.max(m.players[i].flash - STEP_SECONDS / FLASH_SECONDS, 0.0)

@@ -21,7 +21,7 @@ pub const PLAYER_HEIGHT: f32 = 1.8
 pub const CROUCH_DROP: f32 = 0.6
 pub const PLAYER_RADIUS: f32 = 0.35
 pub const PLAYER_HEALTH: f32 = 100.0
-pub const PLAYER_FLOATS: u64 = 19
+pub const PLAYER_FLOATS: u64 = 20
 
 const WALK_SPEED: f32 = 4.5
 const SPRINT_SPEED: f32 = 7.5
@@ -30,6 +30,8 @@ const CROUCH_SECONDS: f32 = 0.15
 const GROUND_ACCEL: f32 = 12.0
 const AIR_ACCEL: f32 = 2.0
 const JUMP_SPEED: f32 = 5.0
+/// Edges up to this high are walked up and down like stairs; anything higher takes a jump.
+pub const STEP_HEIGHT: f32 = 0.35
 const GRAVITY: f32 = 14.0
 const PITCH_LIMIT: f32 = 1.55
 const TAU: f32 = 6.2831855
@@ -38,7 +40,7 @@ const SKIN: f32 = 0.001
 const FOV_Y: f32 = 1.2217305
 
 /// `pos` is the point between the feet. Yaw 0 looks down -Z; positive yaw turns left.
-/// The fields are the PLAYER record's 19 floats, in order. An unused slot is all zero.
+/// The fields are the PLAYER record's 20 floats, in order. An unused slot is all zero.
 @repr(C)
 @derive(Copy)
 pub struct Player {
@@ -60,6 +62,8 @@ pub struct Player {
     pub ammo: f32
     /// Seconds until the reload is done; 0 when not reloading.
     pub reload_in: f32
+    /// Seconds of sniper rifle left; 0 with the normal gun.
+    pub sniper: f32
 }
 
 pub const NO_PLAYER: Player = Player {
@@ -78,6 +82,7 @@ pub const NO_PLAYER: Player = Player {
     crouch: 0.0
     ammo: 0.0
     reload_in: 0.0
+    sniper: 0.0
 }
 
 /// NaN and infinities become 0, so they can't spread through the state.
@@ -103,6 +108,7 @@ pub fn Player.read(from: [f32], at: u64) -> Player {
         crouch: std.f32.clamp(finite(from[at + 16]), 0.0, 1.0)
         ammo: finite(from[at + 17])
         reload_in: finite(from[at + 18])
+        sniper: finite(from[at + 19])
     }
 }
 
@@ -122,6 +128,7 @@ pub fn Player.write(p: Player, mut out: [f32], at: u64) {
     out[at + 16] = p.crouch
     out[at + 17] = p.ammo
     out[at + 18] = p.reload_in
+    out[at + 19] = p.sniper
 }
 
 pub fn put_vec(mut out: [f32], at: u64, v: math.Vec3) {
@@ -200,19 +207,47 @@ fn Player.walk(mut p: Player, keys: u32, dt: f32) {
         p.vel.y = JUMP_SPEED
         p.grounded = 0.0
     }
+    let walking = p.grounded != 0.0
     p.vel.y -= GRAVITY * dt
+    let from = p.pos
     // One axis at a time, stopping only the blocked one, so walls slide.
     let want = p.vel.scale(dt)
     let x = travel(body_at(p.pos, p.crouch), 0, want.x)
     p.pos.x += x
-    if x != want.x { p.vel.x = 0.0 }
     let z = travel(body_at(p.pos, p.crouch), 2, want.z)
     p.pos.z += z
+    if walking && (x != want.x || z != want.z) {
+        // Something is in the way: the same move from a step higher, if that gets further.
+        let over = from
+        let up = travel(body_at(over, p.crouch), 1, STEP_HEIGHT)
+        over.y += up
+        let over_x = travel(body_at(over, p.crouch), 0, want.x)
+        over.x += over_x
+        let over_z = travel(body_at(over, p.crouch), 2, want.z)
+        over.z += over_z
+        let down = travel(body_at(over, p.crouch), 1, -up)
+        if over_x * over_x + over_z * over_z > x * x + z * z {
+            over.y += down
+            p.pos = over
+            x = over_x
+            z = over_z
+        }
+    }
+    if x != want.x { p.vel.x = 0.0 }
     if z != want.z { p.vel.z = 0.0 }
     let y = travel(body_at(p.pos, p.crouch), 1, want.y)
     p.pos.y += y
     p.grounded = if y > want.y { 1.0 } else { 0.0 }
     if y != want.y { p.vel.y = 0.0 }
+    if walking && p.grounded == 0.0 {
+        // Feet follow a step down instead of flying off its edge.
+        let down = travel(body_at(p.pos, p.crouch), 1, -STEP_HEIGHT)
+        if down > -STEP_HEIGHT {
+            p.pos.y += down
+            p.vel.y = 0.0
+            p.grounded = 1.0
+        }
+    }
 }
 
 /// How much of the move `d` along axis `i` the body can make before it touches something.

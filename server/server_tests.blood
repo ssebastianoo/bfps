@@ -261,6 +261,21 @@ test "clicks right as the crosshair arrives are noticed, held fire and misses ar
     assert held.clicks == 0.0 && hand.verdict() is .None
 }
 
+test "shots with a sniper rifle count for nothing, either way" {
+    let snap = Step { turn: 0.6, turn_before: 0.01, ..calm(blood_fps.KEY_FIRE) }
+    let w = Watch.new()
+    let (p, shot) = aimed(0.0, 0.1, 1.2)
+    let sniper = blood_fps.Player { sniper: 30.0, ..p }
+    w.see(p, calm(0), .None)
+    for i in 0..60u64 {
+        w.see(sniper, snap, .Some(shot.clone()))
+        let (q, locked) = aimed(0.1 * i.to_f32(), 0.0, 1.5)
+        w.see(blood_fps.Player { sniper: 30.0, ..q }, calm(0), .None)
+        w.see(blood_fps.Player { sniper: 30.0, ..q }, calm(blood_fps.KEY_FIRE), .Some(locked))
+    }
+    assert w.snaps == 0.0 && w.locks == [0.0f32; 3] && w.clicks == 0.0 && w.verdict() is .None
+}
+
 test "a cheater is removed and told, the others play on" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let s = Server.new("/web", 1, 0)
@@ -371,7 +386,7 @@ test "a snapshot has the bytes web/net.js reads" {
     m.players[3] = blood_fps.Player {
         pos: math.Vec3.new(1.0, 0.5, -2.0), vel: math.Vec3.new(-1.0, 0.0, 7.5), yaw: 3.1415927, pitch: -1.5
         grounded: 1.0, health: 90.0, kills: 300.0, deaths: 2.0, flash: 1.0, active: 1.0, crouch: 0.5, ammo: 42.0, reload_in: 0.25
-        ..blood_fps.NO_PLAYER
+        sniper: 12.5, ..blood_fps.NO_PLAYER
     }
     m.event_count = 1
     m.events[0] = blood_fps.Event {
@@ -380,20 +395,36 @@ test "a snapshot has the bytes web/net.js reads" {
     }
     let out = std.bytes.Bytes.new()
     put_world(mut out, m)
-    assert out.len() == 1 + 22 + 10 * 11 + 1 + 19
-    let player: [u8; 23] = [1, 3, 250, 0, 125, 0, 0x0c, 0xfe, 248, 0, 60, 0, 128, 0xd0, 0x8a, 1, 90, 44, 1, 2, 0, 255, 128]
-    assert out.view_of()[0..23] == player
-    let r = std.bytes.Reader.new(out.view_of()[23..])
+    m.pickups[1].present = false
+    let out = std.bytes.Bytes.new()
+    put_world(mut out, m)
+    assert out.len() == 1 + 23 + 10 * 11 + 4 * 7 + 1 + 19
+    let player: [u8; 24] = [1, 3, 250, 0, 125, 0, 0x0c, 0xfe, 248, 0, 60, 0, 128, 0xd0, 0x8a, 1, 90, 44, 1, 2, 0, 255, 128, 1]
+    assert out.view_of()[0..24] == player
+    let r = std.bytes.Reader.new(out.view_of()[24..])
     let at = m.targets[0].centre()
     assert ((r.i16_le() ?? 0).to_f32() / 250.0 - at.x).abs() < 0.0021
+    for i in 0..blood_fps.PICKUP_COUNT {
+        let k = std.bytes.Reader.new(out.view_of()[134 + i * 7..])
+        let place = m.pickups[i].at
+        for x in [place.x, place.y, place.z] { assert ((k.i16_le() ?? 0).to_f32() / 250.0 - x).abs() < 0.0021 }
+        assert k.u8() == .Some(if i == 1 { 0u8 } else { 1u8 })
+    }
     let event: [u8; 20] = [1, 7, 0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40, 0, 129, 0, 255, 49, 3]
-    assert out.view_of()[133..] == event
+    assert out.view_of()[162..] == event
+    // Without a sniper rifle the last byte is 0.
+    m.players[3].sniper = 0.0
+    let plain = std.bytes.Bytes.new()
+    put_world(mut plain, m)
+    assert plain.byte(23) == 0
 
     let own = std.bytes.Bytes.new()
+    m.players[3].sniper = 12.5
     put_own(mut own, 0x100000002, 7, m.players[3])
-    assert own.len() == 84 && own.byte(0) == 2 && own.byte(4) == 1 - 1 + 7
+    assert own.len() == 88 && own.byte(0) == 2 && own.byte(4) == 1 - 1 + 7
     assert std.bytes.load_u32_le(own, 8) == 1.0f32.to_bits() && std.bytes.load_u32_le(own, 72) == 0.5f32.to_bits()
     assert std.bytes.load_u32_le(own, 76) == 42.0f32.to_bits() && std.bytes.load_u32_le(own, 80) == 0.25f32.to_bits()
+    assert std.bytes.load_u32_le(own, 84) == 12.5f32.to_bits()
 }
 
 // Connections

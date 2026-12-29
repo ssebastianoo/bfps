@@ -3,17 +3,20 @@
 import { PLAYER_FLOATS } from './net.js'
 
 const VOLUME = 0.5
+const SNIPER = 19 // in a player record: more than 0 while holding a sniper
 
 export function createAudio() {
   let context, master, noise
   let muted = false
+  let volume = 1 // of VOLUME, from the settings
   // Sounds made while the browser holds the context back would all play at once later.
   const isRunning = () => context?.state === 'running'
+  const loudness = () => muted ? 0 : VOLUME * volume
 
   function create() {
     context = new AudioContext()
     master = context.createGain()
-    master.gain.value = muted ? 0 : VOLUME
+    master.gain.value = loudness()
     const compressor = context.createDynamicsCompressor()
     compressor.threshold.value = -20
     compressor.ratio.value = 6
@@ -76,6 +79,14 @@ export function createAudio() {
     tone(output, 'sine', 170 * pitch, 55, 0.4, 0.1)
   }
 
+  // A sniper: louder, lower and longer, with a tail.
+  function heavyShot(output) {
+    const pitch = 0.94 + Math.random() * 0.12
+    hiss(output, 3200 * pitch, 120, 0.5, 0.32)
+    tone(output, 'sine', 120 * pitch, 32, 0.7, 0.28)
+    tone(output, 'triangle', 420 * pitch, 90, 0.18, 0.12)
+  }
+
   function burst(output) {
     tone(output, 'triangle', 620, 110, 0.4, 0.26)
     hiss(output, 1400, 120, 0.35, 0.18)
@@ -119,18 +130,29 @@ export function createAudio() {
       const victim = event[9]
       if (kind === 5) tone(placed(x, z, view), 'sine', 220, 330, 0.05, 0.35, 0.12)
       if (kind === 8 && victim === slot) tone(master, 'sine', 220, 330, 0.08, 0.35, 0.12)
+      if (kind === 10) {
+        // A bolt worked: only for me, who took it.
+        if (victim === slot) {
+          tone(master, 'triangle', 520, 300, 0.2, 0.06)
+          hiss(master, 2600, 700, 0.2, 0.08)
+          tone(master, 'triangle', 820, 640, 0.2, 0.18, 0.1) // rises late: the second click
+        }
+        return
+      }
       if (shooter < 0) return
 
       if (shooter === slot) {
         // The shot itself is heard at once, what it hit when the server confirms it.
-        if (event[10] !== 1) shot(master)
+        if (event[10] !== 1) (view[15] > 0 ? heavyShot : shot)(master)
         else if (kind === 3) tone(master, 'triangle', 1150, 850, 0.22, 0.06)
         else if (kind === 4) burst(master)
         else if (kind === 6) hitPlayer()
         else if (kind === 7) killPlayer()
         return
       }
-      shot(placed(players[shooter * PLAYER_FLOATS], players[shooter * PLAYER_FLOATS + 2], view))
+      const at = shooter * PLAYER_FLOATS
+      const sound = players[at + SNIPER] > 0 ? heavyShot : shot
+      sound(placed(players[at], players[at + 2], view))
       if (kind === 6 && victim === slot) hurt()
       else if (kind === 7 && victim === slot) die()
       else if (kind === 4 || kind === 7) burst(placed(x, z, view))
@@ -143,6 +165,27 @@ export function createAudio() {
       if (!isRunning()) return
       hiss(master, starting ? 1800 : 3200, 500, 0.3, 0.05)
       tone(master, 'triangle', starting ? 420 : 700, starting ? 240 : 520, 0.16, 0.05)
+    },
+    // The sniper's bolt: opened with a low clack and a slide, closed with a sharper, higher one.
+    bolt(opening) {
+      if (!isRunning()) return
+      const pitch = 0.95 + Math.random() * 0.1
+      if (opening) {
+        tone(master, 'square', 380 * pitch, 160, 0.09, 0.05)
+        hiss(master, 3800 * pitch, 900, 0.22, 0.07)
+        hiss(master, 1600, 600, 0.08, 0.16) // the slide back
+      } else {
+        hiss(master, 1400, 2800, 0.07, 0.1) // the slide forward
+        tone(master, 'square', 620 * pitch, 300, 0.1, 0.04)
+        hiss(master, 5200 * pitch, 1400, 0.26, 0.05)
+        tone(master, 'sine', 170, 90, 0.18, 0.08) // seated
+      }
+    },
+    // Fire pressed while the sniper cannot: a small dry click.
+    dryFire() {
+      if (!isRunning()) return
+      tone(master, 'triangle', 2300, 1500, 0.06, 0.025)
+      hiss(master, 7000, 3000, 0.05, 0.02)
     },
     // A key press in the chat, a little different every time; deleting sounds lower.
     type(deleting) {
@@ -161,10 +204,13 @@ export function createAudio() {
       tone(master, 'sine', 1180, 1170, 0.12, 0.14)
       tone(master, 'sine', 790, 780, 0.12, 0.22, 0.07)
     },
-    toggleMuted() {
-      muted = !muted
-      master?.gain.setTargetAtTime(muted ? 0 : VOLUME, context.currentTime, 0.01)
-      return muted
+    setMuted(value) {
+      muted = value
+      master?.gain.setTargetAtTime(loudness(), context.currentTime, 0.01)
+    },
+    setVolume(value) {
+      volume = value
+      master?.gain.setTargetAtTime(loudness(), context.currentTime, 0.01)
     },
   }
 }

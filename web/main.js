@@ -2,8 +2,11 @@
 
 import { createAudio } from './audio.js'
 import { createHud } from './hud.js'
+import { menuKey, menuPage, resetMenu } from './menu.js'
+import { createMinimap } from './minimap.js'
 import { createSession, VERSION_MISMATCH } from './net.js'
-import { createRenderer } from './render.js'
+import { BOLT_CLOSED, BOLT_OPEN, boltJolt, boltProgress, createRenderer } from './render.js'
+import { createSettings } from './settings.js'
 import { createTouch } from './touch.js'
 
 const KEYS = {
@@ -21,8 +24,11 @@ const SPRINT = 32
 const RADIANS_PER_PIXEL = 0.0022
 const TOUCH_RADIANS_PER_PIXEL = 0.005 // a thumb has less room than a mouse
 const AIM_ZOOM = 1.7
+const SCOPE_ZOOM = 4 // aiming with a sniper
 const AIM_SPEED = 18
 const ESC_MS = 150
+const DRY_MS = 150 // the least time between two dry clicks
+const DRY_MARGIN = 0.05 // seconds of waiting left under which a press may still fire, so it gets no dry click
 const IS_MAC = /Mac/.test(navigator.platform)
 const CHAT_KEYS = ['Enter', 'NumpadEnter', 'KeyT']
 const NAME_KEY = 'blood-fps-name'
@@ -36,10 +42,10 @@ const form = document.getElementById('join')
 const nameField = document.getElementById('name-field')
 const nameInput = document.getElementById('name')
 const play = document.getElementById('play')
-const note = document.getElementById('note')
+const paused = document.getElementById('paused')
+const scoresItem = document.querySelector('[data-open="scores"]')
 const errorText = document.getElementById('error')
 const messageInput = document.getElementById('message')
-const muteButton = document.getElementById('mute')
 
 // Without pointer lock there is no playing with a mouse.
 let touch
@@ -90,8 +96,13 @@ async function start() {
 
   const camera = alloc(game, 16 * 4)
   const session = createSession(game)
-  const hud = createHud(game.fps_clear)
+  const hud = createHud(game.fps_clear, createMinimap(document.getElementById('map'), vertices, vertexCount))
   const audio = createAudio()
+  const { settings, toggleMuted } = createSettings(({ volume, muted }) => {
+    audio.setVolume(volume / 100)
+    audio.setMuted(muted)
+    hud.setMuted(muted)
+  })
   const controls = createTouch({
     look: (dx, dy) => turn(dx, dy, TOUCH_RADIANS_PER_PIXEL),
     menu: openMenu,
@@ -115,7 +126,13 @@ async function start() {
   let alive = false
   let health = 0
   let reloading = false
-  const zoom = () => 1 + (AIM_ZOOM - 1) * aim
+  let sniper = false // holding one
+  let scoped = 0 // eases towards sniper, so the zoom and the look speed never jump
+  let pulling = false // the trigger, last frame
+  let lastDry = -Infinity
+  let wait = 0 // the sniper's seconds until it can fire, last frame
+  let bolt = 1 // boltProgress, last frame
+  const zoom = () => 1 + (AIM_ZOOM + (SCOPE_ZOOM - AIM_ZOOM) * scoped - 1) * aim
   const isCaptured = () => document.pointerLockElement === canvas
   // The chat lets go of the mouse, but the game stays on screen.
   const isPlaying = () => joined && (chatting || returning || touchPlaying || isCaptured())
@@ -139,21 +156,25 @@ async function start() {
     const press = touch ? 'tap' : 'click'
     if (joining) play.textContent = 'joining'
     else if (!joined) play.textContent = left ? `${press} to rejoin` : `${press} to join`
-    else play.textContent = refused ? `${press} to play` : 'back to the game'
+    else play.textContent = refused ? `${press} to play` : 'resume'
   }
 
   function refresh() {
     showChat(false)
     const playing = isPlaying()
+    // Each time it opens, the menu starts on its first page.
+    if (playing || !joined) resetMenu()
     hud.show(playing, joined)
     menu.hidden = playing
+    menu.classList.toggle('joined', joined)
     lead.hidden = joined
+    paused.hidden = !joined
+    scoresItem.hidden = !joined
     nameField.hidden = joined
     nameInput.readOnly = joining
-    note.hidden = !joined
     play.disabled = joining
     labelPlay()
-    if (joined && !playing) play.focus({ focusVisible: false })
+    if (joined && !playing && menuPage() === 'home') play.focus({ focusVisible: false })
   }
 
   function showError(message) {
@@ -200,7 +221,7 @@ async function start() {
 
   function turn(dx, dy, speed) {
     // Slower by as much as things look bigger, so they pass the crosshair at the same speed.
-    const radians = speed / zoom()
+    const radians = speed * settings.sensitivity / zoom()
     session.look(dx * radians, -dy * radians)
   }
 
@@ -277,6 +298,7 @@ async function start() {
     showError(message)
     letGo()
     refresh()
+    if (!touch) nameInput.focus()
   }
 
   form.addEventListener('submit', async (event) => {
@@ -287,7 +309,6 @@ async function start() {
     await capture()
     refresh()
   })
-  muteButton.addEventListener('click', () => hud.setMuted(audio.toggleMuted()))
   // The mode moves things in the menu, so it waits for the click, or that would miss its button.
   let fingers = touch
   document.addEventListener('click', () => {
@@ -301,11 +322,12 @@ async function start() {
       messageInput.blur() // back to the game, which closes the chat
     }
   }, true)
-  // The whole menu is the button, except where there is text to select. Not for fingers, which scroll it.
+  // Before joining, the whole first page is the button, except where there is text to select. Not for fingers, which scroll it.
   let pressed
   menu.addEventListener('mousedown', (event) => { pressed = event.target })
   menu.addEventListener('click', (event) => {
-    if (touch || form.hidden || [pressed, event.target].some((target) => target?.closest('label, button, a, #error'))) return
+    if (touch || form.hidden || joined || menuPage() !== 'home') return
+    if ([pressed, event.target].some((target) => target?.closest('label, button, a, nav, #error'))) return
     if (joined || nameInput.value.trim()) form.requestSubmit()
     else nameInput.focus()
   })
@@ -368,8 +390,10 @@ async function start() {
 
   document.addEventListener('keydown', (event) => {
     if (chatting) return onChatKey(event)
-    if (event.metaKey || (!isPlaying() && event.target === nameInput)) return
-    if (event.code === 'KeyM' && !event.repeat) hud.setMuted(audio.toggleMuted())
+    if (event.metaKey) return
+    if (!isPlaying() && menuKey(event)) return event.preventDefault()
+    if (!isPlaying() && event.target === nameInput) return
+    if (event.code === 'KeyM' && !event.repeat) toggleMuted()
     if (!isPlaying()) return
     if (touch && event.code === 'Escape') return openMenu()
     if (returning && !event.repeat) {
@@ -432,7 +456,15 @@ async function start() {
   function update(seconds) {
     const thumbs = controls.read()
     const sighting = aiming || thumbs.aim
-    let keys = firing || clicked || thumbs.fire ? FIRE : 0
+    const pull = firing || clicked || thumbs.fire
+    let keys = pull ? FIRE : 0
+    // A press the sniper cannot answer yet still clicks, so it is plain why nothing happened.
+    if (pull && !pulling && sniper && wait > DRY_MARGIN && performance.now() - lastDry > DRY_MS) {
+      lastDry = performance.now()
+      audio.dryFire()
+      hud.onDryFire()
+    }
+    pulling = pull
     for (const code of [...held, ...thumbs.codes]) keys |= KEYS[code]
     if (sighting) keys &= ~SPRINT
     clicked = false
@@ -452,11 +484,23 @@ async function start() {
     reloading = reloads
     if (view[10] !== 1) aim = 0
     else aim += ((sighting && !reloads ? 1 : 0) - aim) * (1 - Math.exp(-AIM_SPEED * seconds))
+    sniper = view[10] === 1 && view[15] > 0
+    scoped += ((sniper ? 1 : 0) - scoped) * (1 - Math.exp(-AIM_SPEED * seconds))
     frame.aim = aim
     frame.zoom = zoom()
-    hud.setAim(aim)
+    wait = sniper ? Math.max(view[16] > 0 ? view[16] : 0, view[14]) : 0
+    const progress = boltProgress(view)
+    // Not when the wait ends some other way: by dying, a reload, or the sniper running out.
+    if (sniper && !reloads && progress > bolt) {
+      if (bolt < BOLT_OPEN && progress >= BOLT_OPEN) audio.bolt(true)
+      if (bolt < BOLT_CLOSED && progress >= BOLT_CLOSED) audio.bolt(false)
+    }
+    bolt = progress
+    hud.setAim(aim, sniper, progress)
 
-    game.fps_camera(...view.subarray(0, 5), renderer.resize(touch), frame.zoom, camera, 16)
+    // Only the picture jolts through the scope; where the shot goes is not touched.
+    const [joltYaw, joltPitch] = boltJolt(progress).map((angle) => angle * aim * scoped)
+    game.fps_camera(view[0], view[1], view[2], view[3] + joltYaw, view[4] + joltPitch, renderer.resize(touch, settings.quality), frame.zoom, camera, 16)
     const matrix = floats(camera, 16).slice()
     for (const event of events) {
       renderer.onEvent(event, frame)
@@ -464,7 +508,7 @@ async function start() {
       audio.onEvent(event, frame)
     }
     hud.update(frame, matrix)
-    renderer.draw({ camera: matrix, view, players, targets, slot, seconds, aim })
+    renderer.draw({ camera: matrix, view, players, targets, pickups: frame.pickups, slot, seconds, aim })
   }
 
   let stopped = false
@@ -495,6 +539,7 @@ async function start() {
 
 function fail(error) {
   console.error(error)
+  resetMenu() // where the error is
   form.hidden = true
   menu.hidden = false
   errorText.textContent = error.message

@@ -36,25 +36,30 @@
 <canvas id="view"></canvas>
 
 <div id="hud" hidden>
-  <div id="vignette"></div>
   <div id="tags"></div>
+  <div id="scope" hidden><i></i></div>
+  <!-- After the scope, which would hide its red edges. -->
+  <div id="vignette"></div>
   <svg id="aim" viewBox="-20 -20 40 40" aria-hidden="true">
     <path class="crosshair" d="M-9 0H-4M4 0H9M0-9V-4M0 4V9"/>
     <circle id="dot" r="1.5"/>
+    <g id="cycle" hidden><circle class="track" r="13"/><circle class="fill" r="13" pathLength="1" transform="rotate(-90)"/></g>
     <path id="marker" d="M-12-12-6-6M12-12 6-6M-12 12-6 6M12 12 6 6"/>
   </svg>
   <p id="reloading" hidden>reloading</p>
+  <p id="toast" hidden><span class="stamp">sniper</span></p>
   <div id="dead" hidden>
     <p id="cause" hidden>killed by <span class="stamp"><bdi id="killer"></bdi></span></p>
     <p class="back">back in <b id="countdown"></b></p>
   </div>
   <ol id="feed"></ol>
+  <canvas id="map" aria-hidden="true"></canvas>
   <div id="corner">
     <div id="chat">
       <ol id="messages"></ol>
       <input id="message" maxlength="120" placeholder="message" aria-label="message" autocomplete="off" hidden>
     </div>
-    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
+    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <span id="sniper-left" hidden>sniper <b id="sniper">0</b></span> <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
   </div>
   <div id="touch">
     <div id="stick" hidden><i id="knob"></i></div>
@@ -75,24 +80,55 @@
       <svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M 494.75 307.36 A 20 20 0 0 1 529.25 307.36 L 648.24 510 A 158 158 0 1 1 375.76 510 Z"/></svg>
       <span aria-hidden="true">BLOOD FPS</span>
     </h1>
-    <p id="lead">
-      a <span class="stamp">free-for-all</span> in an open arena.<br>
-      <span class="stamp">five hits</span> to the body kill. aim for the head, and get close.<br>
-      three seconds later you are back.<br>
-      burst a <span class="stamp">red drop</span> for 25 health.
-    </p>
-    <form id="join">
-      <label id="name-field" hidden>name <input id="name" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
-      <button id="play" class="stamp" disabled>loading</button>
-      <p id="note" hidden>the game goes on without you. you can still be shot.</p>
-    </form>
-    <p id="error" role="alert" hidden></p>
-    <p id="sideways">turn your phone sideways to see more.</p>
-    <div id="info">
-      <div id="board" hidden>
-        <p><span id="count"></span> <span>kills, deaths</span></p>
-        <ol id="ranks"></ol>
+
+    <section class="page" data-page="home">
+      <p id="lead">
+        a <span class="stamp">free-for-all</span> in an open arena.<br>
+        <span class="stamp">five hits</span> to the body kill. aim for the head, and get close.<br>
+        three seconds later you are back.<br>
+        burst a <span class="stamp">red drop</span> for 30 health, kill for 10.<br>
+        <span class="stamp">snipers</span> lie around. walk over one: it is yours for a minute. a head shot kills, one shot bursts a drop.
+      </p>
+      <p id="paused" hidden>paused. <span>the game goes on without you, and you can still be shot.</span></p>
+      <form id="join">
+        <label id="name-field" hidden>name <input id="name" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
+        <button id="play" class="stamp" disabled>loading</button>
+      </form>
+      <p id="error" role="alert" hidden></p>
+      <p id="sideways">turn your phone sideways to see more.</p>
+      <nav id="items" aria-label="menu">
+        <button type="button" class="item" data-open="scores" hidden>scores</button>
+        <button type="button" class="item" data-open="settings">settings</button>
+        <button type="button" class="item" data-open="controls">controls</button>
+      </nav>
+    </section>
+
+    <section class="page" data-page="scores" hidden>
+      <header><button type="button" class="return">back</button><h2>scores</h2></header>
+      <div id="info">
+        <div id="board" hidden>
+          <p><span id="count"></span> <span>kills, deaths</span></p>
+          <ol id="ranks"></ol>
+        </div>
       </div>
+    </section>
+
+    <section class="page" data-page="settings" hidden>
+      <header><button type="button" class="return">back</button><h2>settings</h2></header>
+      <dl id="settings">
+        <div><dt><label for="volume">volume</label></dt><dd><input id="volume" type="range" min="0" max="100" step="5"><output></output></dd></div>
+        <div><dt>sound</dt><dd><button type="button" id="mute" class="choice">mute</button></dd></div>
+        <div><dt><label for="sensitivity">sensitivity</label></dt><dd><input id="sensitivity" type="range" min="0.2" max="3" step="0.05"><output></output></dd></div>
+        <div><dt>graphics</dt><dd id="quality">
+          <button type="button" class="choice" data-quality="low">low</button>
+          <button type="button" class="choice" data-quality="medium">medium</button>
+          <button type="button" class="choice" data-quality="high">high</button>
+        </dd></div>
+      </dl>
+    </section>
+
+    <section class="page" data-page="controls" hidden>
+      <header><button type="button" class="return">back</button><h2>controls</h2></header>
       <dl class="keys">
         <div><dt>w a s d</dt><dd>move</dd></div>
         <div><dt>mouse</dt><dd>look</dd></div>
@@ -114,9 +150,10 @@
         <div><dt>aim</dt><dd>tap on, tap off</dd></div>
         <div><dt>crouch</dt><dd>tap on, tap off</dd></div>
         <div><dt>scores</dt><dd>tap on, tap off</dd></div>
-        <div><dt>sound</dt><dd><button type="button" id="mute">mute</button></dd></div>
+        <div><dt>chat, menu</dt><dd>tap</dd></div>
       </dl>
-    </div>
+    </section>
+
     <p id="source"><a href="https://github.com/ssebastianoo/bfps" target="_blank" rel="noopener">github <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.25 9.75 9.5 2.5M4.25 2.25H9.75V7.75"/></svg></a></p>
   </div>
 </main>

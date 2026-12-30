@@ -85,7 +85,7 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 
 on Windows and Linux, ctrl+w closes the tab. crouch with c.
 
-esc opens the menu: resume, scores, settings and controls. settings has volume, mute, look sensitivity and graphics: low, medium or high. this browser keeps them.
+esc opens the menu: resume, scores, settings and controls. settings has volume, mute, look sensitivity, field of view, fisheye, hud size and graphics: low, medium or high. the field of view is in degrees across a 16:9 screen, and does not change what you see down the sights. fisheye fits more in at the edges. hud size is also for the buttons on phones, and stops growing before things overlap. this browser keeps them.
 
 ### on phones and tablets
 
@@ -141,7 +141,7 @@ this needs https, or localhost.
 | `web/render.js` | WebGL 2 renderer and effects |
 | `web/hud.js` | health, bullets, sniper time and scope, scores, kill feed, chat and name tags |
 | `web/menu.js` | the menu's pages: home, scores, settings and controls |
-| `web/settings.js` | the settings page: volume, sensitivity and graphics |
+| `web/settings.js` | the settings page: volume, sensitivity, field of view, fisheye, hud size and graphics |
 | `web/minimap.js` | the minimap: blocks, drops and snipers around you, without the other players |
 | `web/audio.js` | synthesized sounds |
 | `web/favicon.png` | the tab icon: a drop drawn by `web/render.js`, with a glow added |

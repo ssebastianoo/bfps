@@ -2,11 +2,17 @@
 
 import { onTrack } from './net.js'
 
-const FOV = 1.2217305
+const FOV = 1.2217305 // FOV_Y in src/player.blood
 const MAX_PIXEL_RATIO = 2
 const TOUCH_PIXEL_RATIO = 1.5 // phones have many pixels and slow GPUs
 const MEDIUM_PIXEL_RATIO = 1
 const LOW_PIXEL_RATIO = 0.6
+// The fisheye bends a wider picture, whose middle is stretched: it is drawn this much bigger, within limits.
+const FISHEYE_SCALE = { low: 1.25, medium: 1.5, high: 2 }
+const FISHEYE_PIXELS = 8e6
+const TOUCH_FISHEYE_PIXELS = 3e6
+const FISHEYE_BEND = 0.4 // 1 is a normal lens, 0.5 keeps shapes round
+const FISHEYE_LIMIT = 1.38 // radians from the middle to the corner; a flat picture cannot reach 90 degrees
 const GUN_FOV = 1.1
 const PLAYERS = 50
 const PLAYER_FLOATS = 22
@@ -445,6 +451,22 @@ void main() {
   color = vec4(vec3(0.5 + 0.11 * (fract((p.x + p.y) * p.z) - 0.5)), 1.0);
 }`]
 
+// The picture of the wide camera, bent as in bend below, the other way round.
+const LENS = [`${CORNER}
+out vec2 v_at;
+void main() { v_at = corner(); gl_Position = vec4(v_at, 0.0, 1.0); }`, `
+in vec2 v_at;
+uniform sampler2D picture;
+uniform vec2 size; // of the screen, seen from 1 away
+uniform float curve;
+uniform float reach;
+out vec4 color;
+void main() {
+  float r = max(length(v_at * size), 1e-4);
+  vec2 at = v_at * tan(atan(curve * r) / curve) / r / reach;
+  color = vec4(texture(picture, at * 0.5 + 0.5).rgb, 1.0);
+}`]
+
 function compile(gl, [vertex, fragment]) {
   const program = gl.createProgram()
   for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
@@ -802,12 +824,35 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 // Whether a passenger seen from `view` can get off onto the platform. Not near its end: a fast train would take them past it before they are out.
 export const isAtPlatform = (view) => Math.abs(view[2] - TRACK_Z) < 3 && view[0] > PLATFORM[0] && view[0] < PLATFORM[1] - 10
 
+/** The zoom that gives a field of view, in degrees across a 16:9 screen as in other games. */
+export const fovZoom = (degrees) => Math.tan(FOV / 2) / (Math.tan(degrees * Math.PI / 360) * 9 / 16)
+
+/** A fisheye lens: the same size as `zoom` in the middle, but more fits in towards the edges.
+    `reach` is how much wider the camera has to see for it. */
+export function createLens(zoom, aspect) {
+  const half = Math.tan(FOV / 2) / zoom
+  const size = [half * aspect, half]
+  const corner = Math.hypot(...size)
+  // Bends less where the corners would see too far to the side.
+  let curve = FISHEYE_BEND
+  while (curve < 1 && Math.atan(curve * corner) / curve > FISHEYE_LIMIT) curve += 0.01
+  return { size, curve, reach: Math.tan(Math.atan(curve * corner) / curve) / corner }
+}
+
+/** Where on the screen the lens, if there is one, puts what the wide camera has at x, y; all from -1 to 1. */
+export function bend(lens, x, y) {
+  if (!lens) return [x, y]
+  const flat = Math.hypot(x * lens.size[0], y * lens.size[1]) * lens.reach || 1e-4
+  const by = Math.tan(lens.curve * Math.atan(flat)) / lens.curve / flat * lens.reach
+  return [x * by, y * by]
+}
+
 export function createRenderer(canvas, vertices, count, trainParts) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' })
   if (!gl) throw Error('This game needs WebGL 2')
 
-  const [world, figure, target, glow, splat, streak, gun, flashStar, grain] =
-    [WORLD, FIGURE, TARGET, GLOW, SPLAT, STREAK, GUN, FLASH, GRAIN].map((source) => compile(gl, source))
+  const [world, figure, target, glow, splat, streak, gun, flashStar, grain, bent] =
+    [WORLD, FIGURE, TARGET, GLOW, SPLAT, STREAK, GUN, FLASH, GRAIN, LENS].map((source) => compile(gl, source))
   const worldPrograms = [world, figure, target, glow, splat, streak]
 
   function buffer(data, usage) {
@@ -924,6 +969,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
 
   // quality is 'low', 'medium' or 'high': how many pixels are drawn, and whether there is grain.
   let grainy = true
+  let wideScale = 1 // of the picture for the fisheye
   function resize(touch, quality) {
     const most = { low: LOW_PIXEL_RATIO, medium: MEDIUM_PIXEL_RATIO, high: touch ? TOUCH_PIXEL_RATIO : MAX_PIXEL_RATIO }[quality]
     const ratio = Math.min(devicePixelRatio, most)
@@ -936,6 +982,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     }
     gl.viewport(0, 0, width, height)
     aspect = width / height
+    wideScale = Math.min(FISHEYE_SCALE[quality], Math.sqrt((touch ? TOUCH_FISHEYE_PIXELS : FISHEYE_PIXELS) / (width * height)), mostPixels / Math.max(width, height))
     const focal = 1 / Math.tan(GUN_FOV / 2)
     const [near, far] = [0.02, 5]
     projection[0] = focal / aspect
@@ -944,6 +991,71 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     projection[11] = -1
     projection[14] = 2 * far * near / (near - far)
     return aspect
+  }
+
+  // What the world is drawn into for the fisheye, made when it is first on and again when the size changes.
+  const mostPixels = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), gl.getParameter(gl.MAX_RENDERBUFFER_SIZE))
+  const anisotropy = gl.getExtension('EXT_texture_filter_anisotropic')
+  let wide = null
+  function widePicture() {
+    const width = Math.round(canvas.width * wideScale)
+    const height = Math.round(canvas.height * wideScale)
+    if (wide?.width === width && wide.height === height) return wide
+    dropWide()
+    const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES))
+    const store = (attachment, format) => {
+      const id = gl.createRenderbuffer()
+      gl.bindRenderbuffer(gl.RENDERBUFFER, id)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, id)
+      return id
+    }
+    const drawn = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, drawn)
+    const stores = [store(gl.COLOR_ATTACHMENT0, gl.RGBA8), store(gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24)]
+    const texture = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    // Towards the edges it is shrunk, and thin lines would flicker without the smaller copies.
+    gl.texStorage2D(gl.TEXTURE_2D, 4, gl.RGBA8, width, height)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    if (anisotropy) gl.texParameterf(gl.TEXTURE_2D, anisotropy.TEXTURE_MAX_ANISOTROPY_EXT, 4)
+    const resolved = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, resolved)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
+    wide = { width, height, drawn, stores, texture, resolved }
+    return wide
+  }
+
+  function dropWide() {
+    if (!wide) return
+    for (const id of [wide.drawn, wide.resolved]) gl.deleteFramebuffer(id)
+    for (const id of wide.stores) gl.deleteRenderbuffer(id)
+    gl.deleteTexture(wide.texture)
+    wide = null
+  }
+
+  // Puts the wide picture on the screen, bent.
+  function drawBent({ size, curve, reach }) {
+    const { width, height, drawn, texture, resolved } = wide
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawn)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolved)
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.generateMipmap(gl.TEXTURE_2D)
+    gl.disable(gl.BLEND)
+    gl.disable(gl.DEPTH_TEST)
+    gl.useProgram(bent.program)
+    gl.uniform2fv(bent.uniforms.size, size)
+    gl.uniform1f(bent.uniforms.curve, curve)
+    gl.uniform1f(bent.uniforms.reach, reach)
+    gl.bindVertexArray(emptyArray)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    gl.enable(gl.DEPTH_TEST)
+    gl.enable(gl.BLEND)
   }
 
   // Keeps the splat on the arena face under it.
@@ -1007,10 +1119,14 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     }
   }
 
-  function ownMuzzle(view, zoom) {
+  function ownMuzzle(view, zoom, lens) {
     const [sy, cy, sp, cp] = [Math.sin(view[3]), Math.cos(view[3]), Math.sin(view[4]), Math.cos(view[4])]
     // Same place on screen, but seen through the world's projection.
-    const scale = Math.tan(FOV / 2) / Math.tan(GUN_FOV / 2) / zoom
+    let scale = Math.tan(FOV / 2) / Math.tan(GUN_FOV / 2) / zoom
+    if (lens) {
+      const r = Math.hypot(muzzle[0], muzzle[1]) * scale / -muzzle[2] || 1e-4
+      scale *= Math.tan(Math.atan(lens.curve * r) / lens.curve) / r
+    }
     const [x, y, z] = [muzzle[0] * scale, muzzle[1] * scale, muzzle[2]]
     return [
       view[0] + x * cy + y * sy * sp + z * sy * cp,
@@ -1070,7 +1186,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     }
   }
 
-  function onEvent(event, { slot, view, players, zoom }) {
+  function onEvent(event, { slot, view, players, zoom, lens }) {
     const [kind, x, y, z, nx, ny, nz, , shooter, victim, confirm] = event
     if (kind === 8) {
       if (victim >= 0) {
@@ -1090,7 +1206,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
         recoil = heavy ? 2.2 : 1
         flash = 1
         flashSeed = Math.random()
-        addTracer(true, ownMuzzle(view, zoom), event, heavy)
+        addTracer(true, ownMuzzle(view, zoom, lens), event, heavy)
       } else if (players[shooter * PLAYER_FLOATS + 15] > 0) {
         bodies[shooter].flash = 1
         bodies[shooter].seed = Math.random()
@@ -1361,7 +1477,8 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   }
 
   // pickups may be missing, from a server without them. plane is whether it is in the hangar, train where the front of the train is, rushing whether it goes fast.
-  function draw({ camera, view, players, targets, pickups = [], plane = false, train = NaN, rushing = false, slot, seconds, aim }) {
+  // With a lens, camera is the wide one.
+  function draw({ camera, lens = null, view, players, targets, pickups = [], plane = false, train = NaN, rushing = false, slot, seconds, aim }) {
     const step = Math.min(seconds, 0.1)
     const alive = slot >= 0 && view[10] > 0
     if (!alive || slot !== lastSlot) resetGun()
@@ -1399,6 +1516,12 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       gl.uniformMatrix4fv(uniforms.camera, false, camera)
       gl.uniform3f(uniforms.eye, view[0], view[1], view[2])
     }
+
+    if (lens) {
+      const { drawn, width, height } = widePicture()
+      gl.bindFramebuffer(gl.FRAMEBUFFER, drawn)
+      gl.viewport(0, 0, width, height)
+    } else dropWide()
 
     gl.depthMask(true)
     gl.disable(gl.BLEND)
@@ -1478,6 +1601,9 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       drawFlash(camera, from, [cy * size, 0, -sy * size], [sy * sp * size, cp * size, cy * sp * size], body.flash, body.seed)
       body.flash -= step / FLASH_SECONDS
     }
+
+    // The gun is not bent: only the world is behind the lens.
+    if (lens) drawBent(lens)
 
     // The gun gets a fresh depth buffer, so walls never cut into it. Through the scope it is out of sight.
     if (alive && !(sniper && aim > SCOPED)) {

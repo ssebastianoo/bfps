@@ -279,8 +279,11 @@ test "zooming in makes things bigger around the middle of the screen" {
     let at = math.Vec3.new(0.5, 0.8, -8.0)
     let far = floats(16)
     let close = floats(16)
+    let wide = floats(16)
     camera(math.Vec3.ZERO, 0.0, 0.0, 1.5, 1.0, mut far)
     camera(math.Vec3.ZERO, 0.0, 0.0, 1.5, 2.0, mut close)
+    camera(math.Vec3.ZERO, 0.0, 0.0, 1.5, 0.25, mut wide)
+    assert near(wide[0], 0.25 * far[0]) && near(wide[5], 0.25 * far[5])
     assert near(close[0], 2.0 * far[0]) && near(close[5], 2.0 * far[5])
     assert near(close[3] * at.x + close[7] * at.y + close[11] * at.z + close[15], 8.0)
 }

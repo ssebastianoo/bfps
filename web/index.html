@@ -120,10 +120,16 @@
         <div><dt><label for="volume">volume</label></dt><dd><input id="volume" type="range" min="0" max="100" step="5"><output></output></dd></div>
         <div><dt>sound</dt><dd><button type="button" id="mute" class="choice">mute</button></dd></div>
         <div><dt><label for="sensitivity">sensitivity</label></dt><dd><input id="sensitivity" type="range" min="0.2" max="3" step="0.05"><output></output></dd></div>
-        <div><dt>graphics</dt><dd id="quality">
-          <button type="button" class="choice" data-quality="low">low</button>
-          <button type="button" class="choice" data-quality="medium">medium</button>
-          <button type="button" class="choice" data-quality="high">high</button>
+        <div><dt><label for="fov">field of view</label></dt><dd><input id="fov" type="range" min="80" max="130" step="1"><output></output></dd></div>
+        <div><dt>fisheye</dt><dd id="fisheye" class="choices">
+          <button type="button" class="choice" data-value="off">off</button>
+          <button type="button" class="choice" data-value="on">on</button>
+        </dd></div>
+        <div><dt><label for="hud-size">hud size</label></dt><dd><input id="hud-size" type="range" min="80" max="150" step="5"><output></output></dd></div>
+        <div><dt>graphics</dt><dd id="quality" class="choices">
+          <button type="button" class="choice" data-value="low">low</button>
+          <button type="button" class="choice" data-value="medium">medium</button>
+          <button type="button" class="choice" data-value="high">high</button>
         </dd></div>
       </dl>
     </section>

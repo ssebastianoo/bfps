@@ -3,7 +3,7 @@
 // Names and messages come from other players, so they only ever go through textContent.
 
 import { PLAYERS, PLAYER_FLOATS } from './net.js'
-import { BOLT_CLOSED, boltJolt, isAtPlatform } from './render.js'
+import { bend, BOLT_CLOSED, boltJolt, isAtPlatform } from './render.js'
 
 const HIT = { size: 1, width: 2.5, duration: 160 }
 const KILL = { size: 1.5, width: 4, duration: 380 }
@@ -73,11 +73,27 @@ export function createHud(isClear, drawMap) {
   const canvas = element('view')
   let width = canvas.clientWidth
   let height = canvas.clientHeight
+  let wanted = 1
+  let scale = 1
   new ResizeObserver(() => {
     width = canvas.clientWidth
     height = canvas.clientHeight
-    renderBoard()
+    fit()
   }).observe(canvas)
+
+  // As big as wanted, unless things would then lie on each other.
+  function fit() {
+    const touch = document.body.classList.contains('touch')
+    const [least, low] = !touch ? [720, 400] : width > 560 ? [640, 270] : [320, 460]
+    scale = Math.min(wanted, Math.max(1, Math.min(width / least, height / low)))
+    const { style } = document.documentElement
+    style.setProperty('--hud', scale)
+    // Viewport units would not know about the scale.
+    style.setProperty('--wide', `${width / scale}px`)
+    style.setProperty('--high', `${height / scale}px`)
+    document.body.classList.toggle('low', height / scale < 400)
+    renderBoard()
+  }
 
   // Runs apply(value) only when the value differs from the last one.
   function change(key, value, apply) {
@@ -128,11 +144,13 @@ export function createHud(isClear, drawMap) {
   // In the menu the list can scroll. Over the game it is cut to what fits, always with my own row.
   function renderBoard() {
     if (board.hidden) return
-    const row = height <= 480 ? 18 : 23
-    const available = Math.max(1, Math.min(BOARD_COLUMNS, Math.floor(width * 0.88 / BOARD_COLUMN_WIDTH)))
+    // In the menu it keeps its size.
+    const [wide, high] = hud.hidden ? [width, height] : [width / scale, height / scale]
+    const row = high <= 480 ? 18 : 23
+    const available = Math.max(1, Math.min(BOARD_COLUMNS, Math.floor(wide * 0.88 / BOARD_COLUMN_WIDTH)))
     // Over the game: what is left after the heading, the padding and, on touch screens, the buttons above.
     const taken = document.body.classList.contains('touch') ? board.offsetTop + 60 : 80
-    const rows = Math.max(2, Math.floor((height - taken) / row))
+    const rows = Math.max(2, Math.floor((high - taken) / row))
     const fitting = hud.hidden ? PLAYERS : available * rows
     const ranked = roster.map((player, i) => ({ ...player, rank: i + 1 }))
     const list = ranked.slice(0, fitting)
@@ -202,7 +220,7 @@ export function createHud(isClear, drawMap) {
     })
   }
 
-  function updateTags({ view, players, slot, train }, camera) {
+  function updateTags({ view, players, slot, train, lens }, camera) {
     for (let i = 0; i < PLAYERS; i++) {
       const at = i * PLAYER_FLOATS
       const x = players[at]
@@ -222,8 +240,9 @@ export function createHud(isClear, drawMap) {
       if (!visible) continue
       const clipX = camera[0] * x + camera[4] * top + camera[8] * z + camera[12]
       const clipY = camera[1] * x + camera[5] * top + camera[9] * z + camera[13]
-      const screenX = ((clipX / w + 1) / 2 * width).toFixed(1)
-      const screenY = ((1 - clipY / w) / 2 * height).toFixed(1)
+      const [bentX, bentY] = bend(lens, clipX / w, clipY / w)
+      const screenX = ((bentX + 1) / 2 * width).toFixed(1)
+      const screenY = ((1 - bentY) / 2 * height).toFixed(1)
       const transform = `translate(${screenX}px, ${screenY}px) translate(-50%, -100%)`
       if (transform !== entry.transform) entry.tag.style.transform = entry.transform = transform
     }
@@ -236,8 +255,13 @@ export function createHud(isClear, drawMap) {
       if (playing) hud.append(board)
       else element('info').prepend(board)
       board.hidden = playing || !joined
-      renderBoard()
+      fit() // the menu can also switch to touch and back
     },
+    setSize(size) {
+      wanted = size
+      fit()
+    },
+    scale: () => scale,
     showBoard(visible) {
       if (board.hidden === !visible) return
       board.hidden = !visible

@@ -16,8 +16,9 @@ const WALK = [14, 9]
 const SPRINT = [54, 46]
 const TURN = 0.65 // in steps of 45 degrees: over half of one, so directions do not flicker either
 
-/** `look` gets CSS pixels, down is positive; `menu` and `chat` run inside a user activation. */
-export function createTouch({ look, menu, chat, scores }) {
+/** `look` gets CSS pixels, down is positive; `menu` and `chat` run inside a user activation.
+    `scale()` is how much bigger than normal the controls are drawn. */
+export function createTouch({ look, menu, chat, scores, scale }) {
   const root = document.getElementById('touch')
   const stick = document.getElementById('stick')
   const knob = document.getElementById('knob')
@@ -81,8 +82,8 @@ export function createTouch({ look, menu, chat, scores }) {
     let name = button?.dataset.touch ?? 'look'
     if (!button && x - box.left < box.width * STICK_WIDTH && !isHeld('stick')) {
       name = 'stick'
-      stick.style.left = `${x - box.left}px`
-      stick.style.top = `${y - box.top}px`
+      stick.style.left = `${(x - box.left) / scale()}px`
+      stick.style.top = `${(y - box.top) / scale()}px`
       stick.hidden = false
     }
     fingers.set(pointerId, { name, x, y })
@@ -96,7 +97,7 @@ export function createTouch({ look, menu, chat, scores }) {
     // Not movementX: browsers disagree on its unit.
     const x = event.clientX - finger.x
     const y = event.clientY - finger.y
-    if (finger.name === 'stick') moveStick(x, y) // from where the thumb landed
+    if (finger.name === 'stick') moveStick(x / scale(), y / scale()) // from where the thumb landed
     else if (finger.name === 'look' || finger.name === 'fire') {
       finger.x = event.clientX
       finger.y = event.clientY

@@ -33,6 +33,8 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 - **The plane:** `src/plane.blood`, and `PLANE_AT` and `PLATFORM` in `web/render.js`, which light the hangar's platform and say when to get off. Like the sniper it is seconds in the player record, and is flown in `Player.step`. A crash is -1 there until the server kills the pilot. Speeds have to stay below 16 m/s, or they do not fit in a snapshot.
 - **`STEP_HEIGHT`:** in `src/player.blood`, and its copy in `web/net.js`, which smooths the eye over stairs.
 - **Spawn protection:** `SPAWN_SAFE_TICKS` in `src/match.blood`, and `SPAWN_SAFE_SECONDS` in `web/render.js`, which draws the protected see-through.
+- **The field of view:** `FOV_Y` in `src/player.blood`, and `FOV` in `web/render.js`. The player's own goes to `fps_camera` as zoom. With the fisheye the matrix is that of a wider camera: whatever puts something from it on the screen has to go through `bend`.
+- **HUD size:** `hud.js` sets `--hud`, and `zoom` in `web/style.css` scales with it. New parts of the HUD go in that rule. In them use `--wide` and `--high` for viewport units, and divide `env()` by `--hud`. `fit` in `hud.js` has the smallest screen each layout needs.
 - **`VERSION`:** in `web/net.js` and `server/server.blood`. Raise both whenever an old page would no longer work with the new server or the new files, such as after a wire format change; browsers keep old scripts for hours. A page of another version clears its cached files and reloads.
 - **Key bits:** `src/player.blood` and `KEYS` in `web/main.js`; `web/touch.js` sends the same key codes. They travel as a `u16`; nine bits are taken.
 - **Rules or controls:** also the menu in `web/index.html` (`.keys` and `.gestures`) and `README.md`.
@@ -42,7 +44,7 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 
 - `main.js` sets the class `touch` on `<body>`, and `--keyboard` on `<html>` to the height the on-screen keyboard covers. CSS goes by the class, never by a media query for the pointer.
 - There is no pointer lock in touch mode. The menu and chat buttons must act inside a real click, and the chat has to focus its input in the same call, or iOS shows no keyboard.
-- Check layout changes from 320x568 to tablets, in both orientations and with safe areas. Buttons are at least 44 px, inputs at least 16 px text, or iOS zooms in.
+- Check layout changes from 320x568 to tablets, in both orientations and with safe areas. Buttons are at least 44 px at the normal HUD size, inputs at least 16 px text, or iOS zooms in.
 
 ## Rules
 

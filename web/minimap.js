@@ -55,10 +55,11 @@ export function createMinimap(canvas, vertices, vertexCount) {
 
   // pickups may be missing, from a server without them.
   return function draw({ view, targets, pickups = [], train }) {
-    const ratio = devicePixelRatio || 1
-    const wanted = Math.round(canvas.clientWidth * ratio)
+    // Not clientWidth: the HUD can be scaled, which that leaves out.
+    const wanted = Math.round(canvas.getBoundingClientRect().width * (devicePixelRatio || 1))
     if (wanted !== size) canvas.width = canvas.height = size = wanted
     if (!size) return
+    const ratio = size / canvas.clientWidth
     const scale = size / (2 * REACH)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, size, size)

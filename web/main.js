@@ -5,7 +5,7 @@ import { createHud } from './hud.js'
 import { menuKey, menuPage, resetMenu } from './menu.js'
 import { createMinimap } from './minimap.js'
 import { createSession, VERSION_MISMATCH } from './net.js'
-import { BOLT_CLOSED, BOLT_OPEN, boltJolt, boltProgress, createRenderer } from './render.js'
+import { BOLT_CLOSED, BOLT_OPEN, boltJolt, boltProgress, createLens, createRenderer, fovZoom } from './render.js'
 import { createSettings } from './settings.js'
 import { createTouch } from './touch.js'
 
@@ -103,16 +103,18 @@ async function start() {
   const session = createSession(game)
   const hud = createHud(game.fps_clear, createMinimap(document.getElementById('map'), vertices, vertexCount))
   const audio = createAudio()
-  const { settings, toggleMuted } = createSettings(({ volume, muted }) => {
+  const { settings, toggleMuted } = createSettings(({ volume, muted, hudSize }) => {
     audio.setVolume(volume / 100)
     audio.setMuted(muted)
     hud.setMuted(muted)
+    hud.setSize(hudSize / 100)
   })
   const controls = createTouch({
     look: (dx, dy) => turn(dx, dy, TOUCH_RADIANS_PER_PIXEL),
     menu: openMenu,
     chat: () => chatting ? closeChat() : openChat(),
     scores: hud.showBoard,
+    scale: hud.scale,
   })
 
   let joining = false
@@ -137,7 +139,11 @@ async function start() {
   let lastDry = -Infinity
   let wait = 0 // the sniper's seconds until it can fire, last frame
   let bolt = 1 // boltProgress, last frame
-  const zoom = () => 1 + (AIM_ZOOM + (SCOPE_ZOOM - AIM_ZOOM) * scoped - 1) * aim
+  // From the hip the field of view is the player's own, down the sights it is everybody's.
+  function zoom() {
+    const hip = fovZoom(settings.fov)
+    return hip + (AIM_ZOOM + (SCOPE_ZOOM - AIM_ZOOM) * scoped - hip) * aim
+  }
   const isCaptured = () => document.pointerLockElement === canvas
   // The chat lets go of the mouse, but the game stays on screen.
   const isPlaying = () => joined && (chatting || returning || touchPlaying || isCaptured())
@@ -225,8 +231,8 @@ async function start() {
   }
 
   function turn(dx, dy, speed) {
-    // Slower by as much as things look bigger, so they pass the crosshair at the same speed.
-    const radians = speed * settings.sensitivity / zoom()
+    // Slower by as much as things look bigger than from the hip, so they pass the crosshair at the same speed.
+    const radians = speed * settings.sensitivity * fovZoom(settings.fov) / zoom()
     session.look(dx * radians, -dy * radians)
   }
 
@@ -505,7 +511,10 @@ async function start() {
 
     // Only the picture jolts through the scope; where the shot goes is not touched.
     const [joltYaw, joltPitch] = boltJolt(progress).map((angle) => angle * aim * scoped)
-    game.fps_camera(view[0], view[1], view[2], view[3] + joltYaw, view[4] + joltPitch, renderer.resize(touch, settings.quality), frame.zoom, camera, 16)
+    const aspect = renderer.resize(touch, settings.quality)
+    const lens = settings.fisheye === 'on' ? createLens(frame.zoom, aspect) : null
+    frame.lens = lens
+    game.fps_camera(view[0], view[1], view[2], view[3] + joltYaw, view[4] + joltPitch, aspect, frame.zoom / (lens?.reach ?? 1), camera, 16)
     const matrix = floats(camera, 16).slice()
     for (const event of events) {
       renderer.onEvent(event, frame)
@@ -515,7 +524,7 @@ async function start() {
     audio.train(frame)
     audio.plane(frame)
     hud.update(frame, matrix)
-    renderer.draw({ camera: matrix, view, players, targets, pickups: frame.pickups, plane: frame.plane, train: frame.train, rushing: frame.rushing, slot, seconds, aim })
+    renderer.draw({ camera: matrix, lens, view, players, targets, pickups: frame.pickups, plane: frame.plane, train: frame.train, rushing: frame.rushing, slot, seconds, aim })
   }
 
   let stopped = false

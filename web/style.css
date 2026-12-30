@@ -8,6 +8,9 @@
   color-scheme: dark;
   --black: #0a0a0a;
   --red: #dc1f3a;
+  --hud: 1; /* the scale of the HUD, with the size of the screen in its pixels; hud.js sets them */
+  --wide: 100vw;
+  --high: 100vh;
   --grey: #8a8a8a;
   --rule: #2a2a2a;
   --drop: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='354 297.48 316 450.54'%3E%3Cpath d='M494.75 307.36A20 20 0 0 1 529.25 307.36L648.24 510A158 158 0 1 1 375.76 510Z'/%3E%3C/svg%3E");
@@ -25,6 +28,8 @@ canvas { display: block; width: 100vw; height: 100vh; }
 /* HUD */
 
 #hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
+/* The size from the settings. Not for the crosshair, the scope and the red edges. */
+:is(#reloading, #toast, #get-off, #dead, #feed, #map, #corner), #hud #board, #touch > * { zoom: var(--hud); }
 #aim { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px; overflow: visible; fill: none; }
 .crosshair { stroke: #fff; stroke-width: 1.5; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
 #dot { fill: #fff; opacity: 0; filter: drop-shadow(0 0 1px #000); }
@@ -65,7 +70,7 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #vignette { position: absolute; inset: 0; background: radial-gradient(closest-corner, #dc1f3a00 45%, #dc1f3ab3); opacity: 0; }
 
 #tags { position: absolute; inset: 0; overflow: hidden; }
-#tags bdi { position: absolute; left: 0; top: 0; font-size: 13px; text-shadow: 0 0 3px #000, 0 0 3px #000; will-change: transform; }
+#tags bdi { position: absolute; left: 0; top: 0; font-size: calc(13px * var(--hud)); text-shadow: 0 0 3px #000, 0 0 3px #000; will-change: transform; }
 
 /* Names come from other players: one line, never taller or wider than expected. */
 bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
@@ -84,8 +89,8 @@ bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: e
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  max-height: calc(50vh - 106px); /* for browsers without round() */
-  max-height: round(down, 50vh - 106px, 20px);
+  max-height: calc(var(--high) / 2 - 106px); /* for browsers without round() */
+  max-height: round(down, var(--high) / 2 - 106px, 20px);
   overflow: hidden;
   padding: 0;
   list-style: none;
@@ -125,7 +130,7 @@ bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: e
   position: absolute;
   left: 50%;
   top: 50%;
-  width: calc(100vw - 40px);
+  width: calc(var(--wide) - 40px);
   padding: 12px 16px;
   transform: translate(-50%, -50%);
   background: #131211;
@@ -297,7 +302,7 @@ dd { color: var(--grey); }
 #settings dt { width: 14ch; }
 #settings dd { display: flex; flex: 1; align-items: center; gap: 2ch; min-width: 0; }
 #settings output { width: 5ch; color: #fff; font-variant-numeric: tabular-nums; text-align: right; }
-#quality { flex-wrap: wrap; gap: 0; margin-left: -0.8ch; }
+#settings .choices { flex-wrap: wrap; gap: 0; margin-left: -0.8ch; }
 .choice { padding: 0 0.8ch; border: 0; background: none; color: var(--grey); font: inherit; cursor: pointer; }
 .choice.stamp { color: var(--black); }
 #mute { margin-left: -0.8ch; color: #fff; text-decoration: underline; text-underline-offset: 3px; }
@@ -326,10 +331,10 @@ body:not(.touch) #source a:hover { color: #fff; }
 #touch, .gestures, #sideways { display: none; }
 
 body.touch {
-  --left: max(8px, env(safe-area-inset-left));
-  --right: max(8px, env(safe-area-inset-right));
-  --top: max(8px, env(safe-area-inset-top));
-  --bottom: max(8px, env(safe-area-inset-bottom));
+  --left: max(8px, env(safe-area-inset-left) / var(--hud));
+  --right: max(8px, env(safe-area-inset-right) / var(--hud));
+  --top: max(8px, env(safe-area-inset-top) / var(--hud));
+  --bottom: max(8px, env(safe-area-inset-bottom) / var(--hud));
   --below: calc(var(--top) + 52px); /* under the small buttons */
   --chat-top: var(--below);
   -webkit-tap-highlight-color: transparent;
@@ -398,18 +403,18 @@ body.touch #chat {
   top: var(--chat-top);
   display: flex;
   flex-direction: column;
-  width: min(420px, 38vw);
+  width: min(420px, 0.38 * var(--wide));
   margin: 0;
 }
-body.touch #messages { max-height: calc(50vh - 32px - var(--chat-top)); }
-@supports (height: round(down, 1dvh, 1px)) {
-  body.touch #messages { max-height: round(down, 50dvh - 32px - var(--chat-top), 20px); }
-  body.touch #chat.open #messages { max-height: round(down, min(50dvh - 32px, 100dvh - var(--keyboard, 0px)) - var(--chat-top) - 48px, 20px); }
+body.touch #messages { max-height: calc(var(--high) / 2 - 32px - var(--chat-top)); }
+@supports (height: round(down, 1px, 1px)) {
+  body.touch #messages { max-height: round(down, var(--high) / 2 - 32px - var(--chat-top), 20px); }
+  body.touch #chat.open #messages { max-height: round(down, min(var(--high) / 2 - 32px, var(--high) - var(--keyboard, 0px) / var(--hud)) - var(--chat-top) - 48px, 20px); }
 }
 /* Under 16px iOS zooms in. */
-body.touch #message { z-index: 1; order: -1; position: relative; height: 44px; margin: 0 0 4px; font-size: 16px; pointer-events: auto; }
+body.touch #message { z-index: 1; order: -1; position: relative; height: 44px; margin: 0 0 4px; font-size: max(16px, 16px / var(--hud)); pointer-events: auto; }
 
-body.touch #hud #board { top: var(--below); width: calc(100vw - var(--left) - var(--right)); transform: translateX(-50%); }
+body.touch #hud #board { top: var(--below); width: calc(var(--wide) - var(--left) - var(--right)); transform: translateX(-50%); }
 
 /* Name and play come before the text, so they are in reach on the smallest screen. */
 body.touch #menu {
@@ -428,7 +433,7 @@ body.touch .gestures { display: grid; }
 body.touch :is(.return, .choice) { min-height: 44px; }
 body.touch .return { padding-right: 2ch; }
 body.touch .choice { padding: 0 1ch; }
-body.touch :is(#mute, #quality) { margin-left: -1ch; }
+body.touch #settings :is(#mute, .choices) { margin-left: -1ch; }
 body.touch .choice.stamp::before { inset: 10px 0; } /* the stamp stays text high, the target 44 px */
 body.touch #settings dt { width: 13ch; }
 body.touch #settings dd { gap: 1.5ch; }
@@ -441,25 +446,29 @@ body.touch #source a { display: inline-block; padding: 11px 2ch 11px 0; }
   body.touch #hud:has(#chat.open) .score { visibility: hidden; }
 }
 
-/* Low screens: the feed stays clear of the buttons under it. */
-@media (max-height: 400px) { body.touch #feed li:nth-last-child(n+3) { display: none; } }
+/* Low screens, or a large HUD (hud.js): the feed goes beside the map, clear of the buttons under it. */
+@media (min-width: 561px) {
+  body.touch.low #feed { top: var(--below); right: calc(var(--right) + 96px); }
+  body.touch.low #feed li:nth-last-child(n+3) { display: none; }
+  body.touch.low #get-off { top: calc(50% - 72px); }
+}
 
 /* Tablets are held higher up. */
-@media (min-height: 500px) { body.touch #touch { --bottom: max(32px, env(safe-area-inset-bottom)); } }
-@media (min-height: 700px) and (min-width: 700px) { body.touch #touch { --bottom: 80px; --right: max(20px, env(safe-area-inset-right)); } }
+@media (min-height: 500px) { body.touch #touch { --bottom: max(32px, env(safe-area-inset-bottom) / var(--hud)); } }
+@media (min-height: 700px) and (min-width: 700px) { body.touch #touch { --bottom: 80px; --right: max(20px, env(safe-area-inset-right) / var(--hud)); } }
 
 @media (max-width: 560px) {
   body.touch { --chat-top: calc(var(--below) + 92px); }
   /* No room for the minimap: the corner it would take is full. */
   body.touch #map { display: none; }
-  body.touch .score { left: var(--left); right: var(--right); top: var(--below); height: 22px; font-size: min(13px, 3.4vw); }
+  body.touch .score { left: var(--left); right: var(--right); top: var(--below); height: 22px; font-size: min(13px, 0.034 * var(--wide)); }
   body.touch #muted { position: absolute; right: 0; top: -41px; }
   /* The line at the top is full: the sniper's and the plane's time go under the crosshair. */
   body.touch #sniper-left, body.touch #plane-left { position: fixed; left: 0; right: 0; top: calc(50% + 50px); margin: 0; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
   body.touch #plane-left { top: calc(50% + 68px); }
   body.touch #feed { top: calc(var(--below) + 26px); }
   body.touch #feed bdi { max-width: 12ch; }
-  body.touch #chat { width: min(420px, 100vw - var(--left) - var(--right)); }
+  body.touch #chat { width: min(420px, var(--wide) - var(--left) - var(--right)); }
   body.touch #sideways { display: block; margin-bottom: 20px; color: var(--grey); }
   #touch [data-touch=reload] { right: calc(var(--right) + 22px); bottom: calc(var(--bottom) + 160px); }
 }

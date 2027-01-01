@@ -2,9 +2,10 @@
 
 import { createAudio } from './audio.js'
 import { createHud } from './hud.js'
+import { createMatchMenu } from './match.js'
 import { menuKey, menuPage, resetMenu } from './menu.js'
 import { createMinimap } from './minimap.js'
-import { createSession, VERSION_MISMATCH } from './net.js'
+import { createSession, SPAWN, VERSION_MISMATCH } from './net.js'
 import { BOLT_CLOSED, BOLT_OPEN, boltJolt, boltProgress, createLens, createRenderer, fovZoom } from './render.js'
 import { createSettings } from './settings.js'
 import { createTouch } from './touch.js'
@@ -34,6 +35,10 @@ const CHAT_KEYS = ['Enter', 'NumpadEnter', 'KeyT']
 const NAME_KEY = 'blood-fps-name'
 const RENEWED_KEY = 'blood-fps-renewed'
 const RENEW_MS = 2000 // long enough to read why
+/** The server's reasons after which the code of a private match gets nobody in any more. */
+const CODE_IS_DEAD = ['no such match', 'the host removed you']
+/** Inputs where M is a letter. */
+const TEXT_INPUT = 'input:not([type="range"], [type="checkbox"], [type="radio"])'
 
 const canvas = document.getElementById('view')
 const menu = document.getElementById('menu')
@@ -115,6 +120,17 @@ async function start() {
     chat: () => chatting ? closeChat() : openChat(),
     scores: hud.showBoard,
     scale: hud.scale,
+  })
+  const matchMenu = createMatchMenu({
+    play: enter,
+    setRules: session.setRules,
+    kick: session.kick,
+    setTeam: session.setTeam,
+    leave() {
+      session.leave()
+      left = false
+      goHome('')
+    },
   })
 
   let joining = false
@@ -260,17 +276,19 @@ async function start() {
   async function join() {
     const name = nameInput.value.trim()
     if (!name) {
+      resetMenu() // where the name is
       showError('type a name first')
       nameInput.focus()
       return
     }
     joining = true
-    if (touch) nameInput.blur()
+    const { match, rules } = matchMenu.choice()
+    if (touch) document.activeElement?.blur() // puts the keyboard away
     showError('')
     refresh()
     const captured = capture()
     try {
-      await session.join(name)
+      await session.join(name, match, rules)
       joined = true
       left = false
       localStorage.setItem(NAME_KEY, name)
@@ -282,11 +300,17 @@ async function start() {
         showError('version mismatch: getting the new version')
         sessionStorage.setItem(RENEWED_KEY, '1')
         localStorage.setItem(NAME_KEY, name)
+        // A code that was typed in would be lost with the page.
+        if (!['ffa', 'teams', 'new'].includes(match)) history.replaceState(null, '', `#${match}`)
         await captured
         letGo()
         return renew()
       }
       sessionStorage.removeItem(RENEWED_KEY)
+      if (CODE_IS_DEAD.includes(error.message)) {
+        left = false
+        matchMenu.forget()
+      }
       showError(mismatch ? 'version mismatch: the server needs an update' : error.message)
     }
     await captured
@@ -296,29 +320,45 @@ async function start() {
     if (!joined && !touch) nameInput.focus()
   }
 
-  session.onRoster = hud.setRoster
-  session.onChat = (message) => {
-    hud.addMessage(message)
-    if (message.self) audio.messageSent()
-    else audio.messageReceived()
+  /** What the play button does. Must be called straight from a click or key press, for the mouse. */
+  async function enter() {
+    if (joining) return
+    audio.start()
+    if (!joined) return join()
+    await capture()
+    refresh()
   }
-  session.onLeave = (message) => {
+
+  /** Out of the match, back to where one joins. */
+  function goHome(message) {
     joined = false
     returning = false
-    left = true
+    matchMenu.setMatch(null)
     showError(message)
     letGo()
     refresh()
     if (!touch) nameInput.focus()
   }
 
-  form.addEventListener('submit', async (event) => {
+  session.onMatch = matchMenu.setMatch
+  session.onRoster = (list) => {
+    hud.setRoster(list)
+    matchMenu.setRoster(list)
+  }
+  session.onChat = (message) => {
+    hud.addMessage(message)
+    if (message.self) audio.messageSent()
+    else audio.messageReceived()
+  }
+  session.onLeave = (message) => {
+    left = !CODE_IS_DEAD.includes(message)
+    goHome(message)
+    if (!left) matchMenu.forget()
+  }
+
+  form.addEventListener('submit', (event) => {
     event.preventDefault()
-    if (joining) return
-    audio.start()
-    if (!joined) return join()
-    await capture()
-    refresh()
+    enter()
   })
   // The mode moves things in the menu, so it waits for the click, or that would miss its button.
   let fingers = touch
@@ -403,7 +443,7 @@ async function start() {
     if (chatting) return onChatKey(event)
     if (event.metaKey) return
     if (!isPlaying() && menuKey(event)) return event.preventDefault()
-    if (!isPlaying() && event.target === nameInput) return
+    if (!isPlaying() && event.target.matches(TEXT_INPUT)) return
     if (event.code === 'KeyM' && !event.repeat) toggleMuted()
     if (!isPlaying()) return
     if (touch && event.code === 'Escape') return openMenu()
@@ -482,18 +522,20 @@ async function start() {
     const frame = session.update(keys, seconds)
     const { view, players, targets, slot, events } = frame
 
+    // A new match or team also respawns the living.
+    const reborn = events.some((event) => event[0] === SPAWN && event[9] === slot)
     // Nobody should come back still crouched or aiming.
-    if (alive && view[10] !== 1) controls.stand()
+    if (alive && (view[10] !== 1 || reborn)) controls.stand()
     alive = view[10] === 1
-    if (health > 0 && view[9] > health) {
+    if (health > 0 && view[9] > health && !reborn) {
       hud.onHeal()
       audio.heal()
     }
     health = view[9]
     const reloads = view[10] === 1 && view[14] > 0
-    if (reloads !== reloading && view[10] === 1) audio.reload(reloads)
+    if (reloads !== reloading && view[10] === 1 && !reborn) audio.reload(reloads)
     reloading = reloads
-    if (view[10] !== 1) aim = 0
+    if (view[10] !== 1 || reborn) aim = 0
     else aim += ((sighting && !reloads ? 1 : 0) - aim) * (1 - Math.exp(-AIM_SPEED * seconds))
     sniper = view[10] === 1 && view[15] > 0
     scoped += ((sniper ? 1 : 0) - scoped) * (1 - Math.exp(-AIM_SPEED * seconds))
@@ -502,7 +544,7 @@ async function start() {
     wait = sniper ? Math.max(view[16] > 0 ? view[16] : 0, view[14]) : 0
     const progress = boltProgress(view)
     // Not when the wait ends some other way: by dying, a reload, or the sniper running out.
-    if (sniper && !reloads && progress > bolt) {
+    if (sniper && !reloads && !reborn && progress > bolt) {
       if (bolt < BOLT_OPEN && progress >= BOLT_OPEN) audio.bolt(true)
       if (bolt < BOLT_CLOSED && progress >= BOLT_CLOSED) audio.bolt(false)
     }
@@ -523,8 +565,9 @@ async function start() {
     }
     audio.train(frame)
     audio.plane(frame)
+    audio.match(frame)
     hud.update(frame, matrix)
-    renderer.draw({ camera: matrix, lens, view, players, targets, pickups: frame.pickups, plane: frame.plane, train: frame.train, rushing: frame.rushing, slot, seconds, aim })
+    renderer.draw({ camera: matrix, lens, view, players, targets, pickups: frame.pickups, plane: frame.plane, train: frame.train, rushing: frame.rushing, slot, seconds, aim, teams: frame.match?.teams })
   }
 
   let stopped = false

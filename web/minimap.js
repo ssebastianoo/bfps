@@ -1,6 +1,7 @@
-// The minimap: the blocks, the tracks and their train, drops and snipers around me from above, turned so that ahead is up. Nobody else is on it, on purpose.
+// The minimap: the blocks, the tracks and their train, drops and snipers and my team around me
+// from above, turned so that ahead is up. Enemies are not on it, on purpose.
 
-import { onTrack, TARGETS, TARGET_FLOATS } from './net.js'
+import { onTrack, PLAYERS, PLAYER_FLOATS, TARGETS, TARGET_FLOATS, TEAMS } from './net.js'
 import { TRACK_X, TRACK_Z, TRAIN_LENGTH } from './render.js'
 
 /** Has to be BOUNDS in src/arena.blood. */
@@ -54,7 +55,7 @@ export function createMinimap(canvas, vertices, vertexCount) {
   let size = 0
 
   // pickups may be missing, from a server without them.
-  return function draw({ view, targets, pickups = [], train }) {
+  return function draw({ view, players, slot, match, targets, pickups = [], train }) {
     // Not clientWidth: the HUD can be scaled, which that leaves out.
     const wanted = Math.round(canvas.getBoundingClientRect().width * (devicePixelRatio || 1))
     if (wanted !== size) canvas.width = canvas.height = size = wanted
@@ -104,6 +105,17 @@ export function createMinimap(canvas, vertices, vertexCount) {
       ctx.closePath()
       ctx.stroke()
       ctx.restore()
+    }
+    const team = match?.teams[slot] ?? -1
+    if (team >= 0) {
+      ctx.fillStyle = TEAMS[team].color
+      for (let i = 0; i < PLAYERS; i++) {
+        const at = i * PLAYER_FLOATS
+        if (i === slot || match.teams[i] !== team || players[at + 15] !== 1 || players[at + 10] <= 0) continue
+        ctx.beginPath()
+        ctx.arc(players[at], players[at + 2], 3.5 / scale * ratio, 0, 2 * Math.PI)
+        ctx.fill()
+      }
     }
     ctx.restore()
     // Me, in the middle, pointing ahead.

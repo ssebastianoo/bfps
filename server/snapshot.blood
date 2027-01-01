@@ -11,6 +11,8 @@ const PART: f64 = 255.0
 const RADIUS: f64 = 100.0
 const AGE: f64 = 100.0
 const NORMAL: f64 = 127.0
+/// Seconds left in a match without a time limit.
+const NO_LIMIT: u32 = 65535
 
 fn scaled(x: f32, scale: f64) -> i64 { std.f64.floor(x.to_f64() * scale + 0.5).to_i64() }
 
@@ -23,7 +25,7 @@ fn put_16(mut out: std.bytes.Bytes, x: f32, scale: f64) { out.push_u16_le((scale
 
 fn put_f32(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
 
-/// The part that is the same for everyone: players, targets, pickups and events.
+/// The part that is the same for everyone in a room: players, targets, pickups, how the match stands and events.
 pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
     let count: u8 = 0
     for p in m.players {
@@ -63,6 +65,11 @@ pub fn put_world(mut out: std.bytes.Bytes, m: blood_fps.Match) {
     }
     out.push_byte(if m.plane_in == 0.0 { 1 } else { 0 })
     for x in [m.rush.from, m.rush.until, m.rush.last, m.rush.lead] { out.push_u32_le(x) }
+    out.push_byte(if m.is_over() { 1 } else { 0 })
+    out.push_byte((m.winner & 0xff).to_u8())
+    for score in m.scores { out.push_u16_le(std.num.min(score, 65535).to_u16()) }
+    let left = m.seconds_left() ?? NO_LIMIT
+    out.push_u16_le(std.num.min(left, NO_LIMIT).to_u16())
     out.push_byte(m.event_count.to_u8())
     for i in 0..m.event_count.to_u64() {
         let e = m.events[i]

@@ -680,6 +680,7 @@ test "array sizes match their constants" {
     assert m.players.len() == MAX_PLAYERS && m.targets.len() == TARGET_COUNT
     assert m.lives.len() == BODY_COUNT && m.history.len() == HISTORY * BODY_COUNT
     assert m.events.len() == MAX_EVENTS && m.pickups.len() == PICKUP_COUNT
+    assert m.safe_until.len() == MAX_PLAYERS && m.teams.len() == MAX_PLAYERS && m.scores.len() == TEAM_COUNT
 }
 
 test "50 players spawn, shoot, die and come back all at once" {
@@ -1777,4 +1778,474 @@ test "prediction in a rushing train equals the server's step, whatever the delay
         for k in 0..PLAYER_FLOATS { assert a[k].to_bits() == b[k].to_bits() }
         m.tick()
     }
+}
+
+/// `duel` under these rules, with players 0 and 1 in the two teams if there are any.
+fn versus(rules: Rules) -> Match {
+    let m = duel()
+    m.set_rules(rules)
+    for i in 0..PICKUP_COUNT { m.pickups[i] = Pickup { back_in: 1000.0, ..NO_PICKUP } }
+    line_up(mut m)
+    m.event_count = 0
+    m
+}
+
+/// Player 1 in front of player 0 again, both full of health and not protected.
+fn line_up(mut m: Match) {
+    for i in 0..2u64 {
+        place(mut m, i, 0.0, 14.0 - 5.0 * i.to_f32())
+        m.players[i].health = PLAYER_HEALTH
+        m.safe_until[i] = 0
+    }
+}
+
+/// Player 0 kills player 1 with one shot.
+fn finish(mut m: Match) -> Event {
+    m.players[1].health = 1.0
+    fire(mut m, 0, 0.0, 0.0)
+}
+
+fn sizes(m: Match) -> [u64; 2] {
+    let n: [u64; 2] = [0; 2]
+    for i in 0..MAX_PLAYERS {
+        assert (m.teams[i] == NO_TEAM) == (m.players[i].active == 0.0 || !m.rules.teams)
+        if m.teams[i] != NO_TEAM { n[m.teams[i].to_u64()] += 1 }
+    }
+    n
+}
+
+const DUEL: Rules = Rules { kills: 3, ..FREE_FOR_ALL }
+
+test "rules are limited" {
+    let wild = Rules { teams: true, kills: 4294967295, minutes: 4294967295, friendly_fire: true, snipers: 4294967295 }
+    assert wild.limited() == Rules { teams: true, kills: 500, minutes: 60, friendly_fire: true, snipers: ONLY_SNIPERS }
+    assert !Rules { teams: false, ..wild }.limited().friendly_fire
+    assert FREE_FOR_ALL.limited() == FREE_FOR_ALL && TEAM_DEATHMATCH.limited() == TEAM_DEATHMATCH
+    let m = Match.with_rules(1, wild)
+    assert m.rules == wild.limited() && m.seconds_left() == .Some(3600)
+    assert Match.new(1).rules == FREE_FOR_ALL
+}
+
+test "the endless free-for-all never ends" {
+    let m = duel()
+    m.players[0].kills = 70000.0
+    m.ticks = 100000000
+    m.tick()
+    assert !m.is_over() && m.seconds_left() == .None && m.winner == -1 && m.players[0].kills == 70000.0
+    for i in 0..MAX_PLAYERS { assert m.teams[i] == NO_TEAM }
+    assert m.scores[0] == 0 && m.scores[1] == 0
+}
+
+test "the kill limit ends the match, and 10 s later it starts anew" {
+    let m = versus(DUEL)
+    m.join(2)
+    place(mut m, 2, 30.0, 14.0)
+    for n in 0..3u64 {
+        assert !m.is_over()
+        assert finish(mut m).kind == EVENT_KILL
+        m.tick()
+        if n < 2 {
+            m.spawn(1)
+            line_up(mut m)
+        }
+    }
+    assert m.is_over() && m.winner == 0 && m.seconds_left() == .Some(10)
+    let until = m.over_until
+    let began = m.started
+    let life = m.lives[0]
+    for i in 1..OVER_TICKS {
+        m.tick()
+        assert m.is_over() && m.winner == 0 && m.over_until == until && m.started == began
+    }
+    assert m.seconds_left() == .Some(1) && m.players[0].kills == 3.0 && m.players[1].deaths == 3.0
+    assert m.lives[0] == life
+    m.event_count = 0
+    m.tick()
+    assert !m.is_over() && m.winner == -1 && m.started == m.ticks && m.started == until && m.event_count == 3
+    for i in 0..3u64 {
+        let p = m.players[i]
+        assert p.is_alive() && p.health == PLAYER_HEALTH && p.kills == 0.0 && p.deaths == 0.0
+        assert m.ticks < m.safe_until[i]
+    }
+    assert m.lives[0] != life && m.seconds_left() == .None
+}
+
+test "once the match is over nobody is hurt and nothing is counted" {
+    let m = versus(DUEL)
+    m.players[0].kills = 3.0
+    m.tick()
+    assert m.is_over()
+    assert finish(mut m).victim == -1.0 && m.players[1].health == 1.0
+    // Nor by a shot that looks back.
+    m.tick()
+    m.tick()
+    assert fire(mut m, 0, 0.0, 0.02).victim == -1.0 && m.players[1].health == 1.0
+    place(mut m, 1, 0.0, TRACK_Z)
+    m.players[1].train = m.train_ago(0.0)
+    m.over_until = 1000000
+    m.ticks = train_tick(1.0)
+    m.play(1, 0, 0.0, 0.0, 0.0)
+    assert !m.players[1].is_alive() && m.players[1].deaths == 0.0
+    m.players[0].plane = -1.0
+    m.play(0, 0, 0.0, 0.0, 0.0)
+    assert !m.players[0].is_alive() && m.players[0].deaths == 0.0 && m.players[0].kills == 3.0
+    // The dead come back as always.
+    for i in 0..182u64 { m.tick() }
+    assert m.players[0].is_alive() && m.players[1].is_alive() && m.is_over() && m.winner == 0
+}
+
+test "drops can still be burst once the match is over" {
+    let m = versus(DUEL)
+    m.players[0].kills = 3.0
+    m.tick()
+    put_target(mut m, 0, 0.0, 11.0)
+    assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_HIT
+}
+
+test "whoever reaches the limit in the same tick shares it, unless one has more" {
+    let m = versus(DUEL)
+    m.players[0].kills = 3.0
+    m.players[1].kills = 3.0
+    m.tick()
+    assert m.is_over() && m.winner == -1
+    let m = versus(DUEL)
+    m.players[0].kills = 3.0
+    m.players[1].kills = 4.0
+    m.tick()
+    assert m.is_over() && m.winner == 1
+    let m = versus(TEAM_DEATHMATCH)
+    m.scores = [75, 75]
+    m.tick()
+    assert m.is_over() && m.winner == -1
+}
+
+test "the clock ends the match, and the one ahead wins" {
+    let m = versus(Rules { minutes: 1, ..FREE_FOR_ALL })
+    assert m.seconds_left() == .Some(60)
+    m.players[1].kills = 1.0
+    m.tick()
+    assert m.seconds_left() == .Some(60)
+    for i in 1..60u64 { m.tick() }
+    assert m.seconds_left() == .Some(59)
+    for i in 60..3599u64 { m.tick() }
+    assert !m.is_over() && m.seconds_left() == .Some(1)
+    m.tick()
+    assert m.is_over() && m.winner == 1 && m.seconds_left() == .Some(10)
+    for i in 0..OVER_TICKS { m.tick() }
+    assert !m.is_over() && m.seconds_left() == .Some(60)
+}
+
+test "a tie when the time is up has no winner, nor does a match without kills" {
+    for kills in [0.0f32, 2.0] {
+        let m = versus(Rules { minutes: 60, ..FREE_FOR_ALL })
+        m.players[0].kills = kills
+        m.players[1].kills = kills
+        m.ticks = m.started + 216000 - 1
+        m.tick()
+        assert m.is_over() && m.winner == -1
+    }
+    let m = versus(Rules { minutes: 1, ..FREE_FOR_ALL })
+    m.leave(1)
+    m.ticks = m.started + 3600
+    assert m.seconds_left() == .Some(0)
+    m.tick()
+    assert m.is_over() && m.winner == -1
+}
+
+test "a winner who leaves is forgotten, a winning team is not" {
+    let m = versus(DUEL)
+    m.players[1].kills = 3.0
+    m.tick()
+    m.leave(0)
+    assert m.winner == 1
+    m.leave(1)
+    assert m.is_over() && m.winner == -1
+    let m = versus(TEAM_DEATHMATCH)
+    m.scores[1] = 75
+    m.tick()
+    assert m.winner == 1
+    m.leave(1)
+    assert m.is_over() && m.winner == 1
+}
+
+test "a match everybody left runs on harmlessly, and starts anew for the next player" {
+    let m = versus(TEAM_DEATHMATCH)
+    m.scores = [40, 30]
+    m.leave(0)
+    m.leave(1)
+    for i in 0..37300u64 {
+        m.tick()
+        m.event_count = 0
+    }
+    m.scores = [40, 75]
+    m.tick()
+    assert m.is_over()
+    m.join(7)
+    assert !m.is_over() && m.scores[0] == 0 && m.scores[1] == 0 && m.winner == -1 && m.started == m.ticks
+    assert m.seconds_left() == .Some(600) && m.teams[7] == 0 && m.event_count == 1
+    // Nobody else starts it anew.
+    m.scores[0] = 5
+    m.tick()
+    m.join(8)
+    assert m.scores[0] == 5 && m.started == m.ticks - 1 && m.teams[8] == 1
+}
+
+test "a restart leaves no past behind, and the ticks go on" {
+    let m = versus(DUEL)
+    for i in 0..30u64 { m.tick() }
+    let ticks = m.ticks
+    let lives = m.lives
+    m.players[0].respawn_in = 2.0
+    m.players[0].health = 0.0
+    m.players[0].plane = 5.0
+    m.restart()
+    assert m.ticks == ticks && m.started == ticks && m.players[0].is_alive() && !m.players[0].is_flying()
+    assert m.lives[0] > lives[1] && m.lives[1] > lives[1]
+    line_up(mut m)
+    place(mut m, 1, 30.0, 14.0)
+    m.tick()
+    // Player 1 was in front of player 0 before.
+    assert fire(mut m, 0, 0.0, 0.1).victim == -1.0
+}
+
+test "joining fills the smaller team, then the one behind, then the first" {
+    let m = Match.with_rules(3, TEAM_DEATHMATCH)
+    for i in 0..MAX_PLAYERS {
+        m.join(i)
+        assert m.teams[i] == (i % 2).to_i32()
+    }
+    m.leave(0)
+    m.leave(2)
+    m.leave(5)
+    m.scores = [3, 2]
+    m.join(5)
+    assert m.teams[5] == 0
+    m.join(2)
+    assert m.teams[2] == 1
+    m.scores = [2, 3]
+    m.leave(2)
+    m.leave(4)
+    m.join(4)
+    assert m.teams[4] == 0
+    let n = sizes(m)
+    assert n[0] == 24 && n[1] == 24
+}
+
+test "kills count for the team, and the team wins" {
+    let m = versus(Rules { kills: 2, ..TEAM_DEATHMATCH })
+    assert m.teams[0] == 0 && m.teams[1] == 1
+    finish(mut m)
+    assert m.scores[0] == 1 && m.scores[1] == 0 && m.players[0].kills == 1.0
+    m.spawn(1)
+    line_up(mut m)
+    finish(mut m)
+    m.tick()
+    assert m.is_over() && m.winner == 0 && m.scores[0] == 2
+    for i in 0..OVER_TICKS { m.tick() }
+    assert !m.is_over() && m.scores[0] == 0 && m.teams[0] == 0 && m.teams[1] == 1
+}
+
+test "scores and kills stay within 16 bits" {
+    let m = versus(Rules { kills: 0, minutes: 0, ..TEAM_DEATHMATCH })
+    m.scores[0] = 65535
+    m.players[0].kills = 65535.0
+    assert finish(mut m).kind == EVENT_KILL
+    assert m.scores[0] == 65535 && m.players[0].kills == 65535.0
+}
+
+test "without friendly fire shots pass through teammates to whoever is behind" {
+    let m = versus(TEAM_DEATHMATCH)
+    m.join(2)
+    assert m.teams[2] == 0
+    place(mut m, 2, 0.0, 11.0)
+    m.safe_until[2] = 0
+    let e = fire(mut m, 0, 0.0, 0.0)
+    assert e.kind == EVENT_WOUND && e.victim == 1.0
+    assert m.players[2].health == PLAYER_HEALTH && m.players[1].health < PLAYER_HEALTH
+}
+
+test "with friendly fire a teammate's death costs a kill and a point, and heals nothing" {
+    let m = versus(Rules { friendly_fire: true, ..TEAM_DEATHMATCH })
+    m.teams[1] = 0
+    m.scores = [2, 1]
+    m.players[0].kills = 1.0
+    m.players[0].health = 50.0
+    assert fire(mut m, 0, 0.0, 0.0).kind == EVENT_WOUND
+    let e = finish(mut m)
+    assert e.kind == EVENT_KILL && e.victim == 1.0 && e.shooter == 0.0
+    assert m.players[0].kills == 0.0 && m.scores[0] == 1 && m.scores[1] == 1
+    assert m.players[0].health == 50.0 && m.players[1].deaths == 1.0
+    m.scores[0] = 0
+    m.spawn(1)
+    line_up(mut m)
+    assert finish(mut m).kind == EVENT_KILL
+    assert m.players[0].kills == 0.0 && m.scores[0] == 0 && m.scores[1] == 1
+}
+
+test "changing team takes the wait of a death, but counts none" {
+    let m = versus(TEAM_DEATHMATCH)
+    m.players[0].kills = 2.0
+    m.players[0].deaths = 1.0
+    m.players[0].plane = 5.0
+    let life = m.lives[0]
+    m.set_team(0, 1)
+    assert m.teams[0] == 1 && !m.players[0].is_alive() && m.lives[0] == 0 && m.event_count == 0
+    for i in 0..182u64 { m.tick() }
+    let p = m.players[0]
+    assert p.is_alive() && m.lives[0] > life && p.kills == 2.0 && p.deaths == 1.0 && !p.is_flying()
+}
+
+test "changing team does nothing for nobody, to the same team, to no team or without teams" {
+    let m = versus(TEAM_DEATHMATCH)
+    m.set_team(0, 0)
+    for team in [-1i32, 2, 2147483647, -2147483647] { m.set_team(0, team) }
+    m.set_team(5, 1)
+    m.set_team(50, 1)
+    m.set_team(18446744073709551615, 1)
+    assert m.event_count == 0 && m.teams[0] == 0 && m.teams[5] == NO_TEAM
+    let m = duel()
+    m.set_team(0, 1)
+    m.balance()
+    assert m.event_count == 0 && m.teams[0] == NO_TEAM
+}
+
+test "the dead change team but still wait for their next life" {
+    let m = versus(TEAM_DEATHMATCH)
+    finish(mut m)
+    m.event_count = 0
+    m.set_team(1, 0)
+    assert m.teams[1] == 0 && !m.players[1].is_alive() && m.players[1].respawn_in == PLAYER_RESPAWN_SECONDS
+    assert m.event_count == 0 && m.lives[1] == 0
+    for i in 0..182u64 { m.tick() }
+    assert m.players[1].is_alive() && m.teams[1] == 0 && m.players[1].deaths == 1.0
+}
+
+test "balancing moves only as many as needed" {
+    let m = Match.with_rules(3, TEAM_DEATHMATCH)
+    for i in 0..9u64 { m.join(i) }
+    for i in 0..9u64 {
+        m.teams[i] = 1
+    }
+    m.event_count = 0
+    m.balance()
+    let n = sizes(m)
+    assert n[0] == 4 && n[1] == 5 && m.event_count == 4
+    for i in 0..9u64 { assert m.players[i].is_alive() }
+    m.balance()
+    assert m.event_count == 4
+    for i in 0..5u64 { m.leave(i) }
+    m.balance()
+    let n = sizes(m)
+    assert n[0] == 2 && n[1] == 2
+    let m = Match.with_rules(3, TEAM_DEATHMATCH)
+    m.balance()
+    assert m.event_count == 0
+}
+
+test "new rules start the match anew and give or take the teams" {
+    let m = versus(DUEL)
+    for i in 2..5u64 { m.join(i) }
+    m.leave(1)
+    m.players[0].kills = 3.0
+    m.tick()
+    assert m.is_over()
+    m.set_rules(TEAM_DEATHMATCH)
+    assert !m.is_over() && m.winner == -1 && m.players[0].kills == 0.0 && m.started == m.ticks
+    let n = sizes(m)
+    assert n[0] == 2 && n[1] == 2
+    // Who already has a team keeps it, even if they are uneven.
+    m.set_team(0, 1)
+    m.scores[1] = 4
+    m.set_rules(Rules { kills: 10, ..TEAM_DEATHMATCH })
+    assert sizes(m)[1] == 3 && m.scores[1] == 0 && m.rules.kills == 10
+    m.set_rules(FREE_FOR_ALL)
+    assert sizes(m)[0] == 0 && sizes(m)[1] == 0
+}
+
+test "a team spawn keeps away from enemies only" {
+    let m = Match.with_rules(9, TEAM_DEATHMATCH)
+    for i in 0..3u64 { m.join(i) }
+    // The same spot is free for the teammate of whoever stands there, and not for the enemy.
+    let seed = m.random
+    m.leave(2)
+    place(mut m, 0, 500.0, 500.0)
+    place(mut m, 1, 500.0, 500.0)
+    m.teams[2] = 0
+    let at = m.find_spawn(2)
+    m.random = seed
+    m.players[0].pos = at
+    assert m.find_spawn(2) == at
+    m.random = seed
+    m.players[0].pos = math.Vec3.new(500.0, 0.0, 500.0)
+    m.players[1].pos = at
+    assert m.find_spawn(2) != at
+}
+
+test "with only snipers everybody has one in every life, and none lie around" {
+    let m = Match.with_rules(2, Rules { snipers: ONLY_SNIPERS, ..FREE_FOR_ALL })
+    m.join(0)
+    m.join(1)
+    assert m.players[0].has_sniper() && m.players[0].ammo == SNIPER_MAGAZINE
+    m.play(0, KEY_FIRE, 0.0, 0.8, 0.0)
+    m.play(0, 0, 0.0, 0.8, 0.0)
+    m.play(0, KEY_RELOAD, 0.0, 0.8, 0.0)
+    let reloaded = false
+    for i in 0..8000u64 {
+        m.safe_until[0] = m.ticks + 10
+        m.play(0, 0, 0.0, 0.8, 0.0)
+        m.tick()
+        let p = m.players[0]
+        if p.reload_in > 0.0 { reloaded = true }
+        assert p.sniper > 29.0 && p.sniper <= SNIPER_SECONDS
+        // Refilling the seconds neither loads the gun nor interrupts the reload.
+        assert p.ammo == if p.reload_in > 0.0 { SNIPER_MAGAZINE - 1.0 } else { SNIPER_MAGAZINE }
+        for k in m.pickups { assert !k.present }
+    }
+    assert reloaded
+    m.die(1)
+    m.tick()
+    assert !m.players[1].has_sniper()
+    for i in 0..182u64 { m.tick() }
+    assert m.players[1].is_alive() && m.players[1].has_sniper()
+    m.restart()
+    assert m.players[0].has_sniper() && m.players[0].ammo == SNIPER_MAGAZINE
+}
+
+test "without snipers none lie around, and they come and go with the rules" {
+    let none = Rules { snipers: NO_SNIPERS, ..FREE_FOR_ALL }
+    let m = Match.with_rules(2, none)
+    m.join(0)
+    for i in 0..1300u64 { m.tick() }
+    for k in m.pickups { assert !k.present }
+    assert !m.players[0].has_sniper()
+    m.set_rules(FREE_FOR_ALL)
+    for i in 0..PICKUP_COUNT { assert_pickup_placed(m, i) }
+    m.players[0].take_sniper()
+    m.set_rules(none)
+    for k in m.pickups { assert !k.present }
+    assert !m.players[0].has_sniper() && m.players[0].ammo == MAGAZINE
+}
+
+test "50 players fight team matches to the end, over and over" (seed: u64) {
+    let m = Match.with_rules((seed & 0xffffffff).to_u32(), Rules { kills: 10, minutes: 1, friendly_fire: seed % 2 == 0, ..TEAM_DEATHMATCH })
+    for i in 0..MAX_PLAYERS { m.join(i) }
+    let starts: u64 = 0
+    for n in 0..1500u64 {
+        let started = m.started
+        let over = m.is_over()
+        let scores = m.scores
+        for i in 0..MAX_PLAYERS {
+            if m.players[i].is_alive() && n % 5 == 0 { place(mut m, i, 0.0, 14.0 - 0.1 * i.to_f32()) }
+            m.play(i, KEY_FIRE, if i < 25 { 0.0 } else { 3.1415927 }, 0.0, 0.1)
+        }
+        if over { assert m.scores == scores }
+        m.tick()
+        m.event_count = 0
+        if m.started != started {
+            starts += 1
+            assert over && m.scores == [0, 0]
+        }
+        if m.is_over() && !over { assert m.scores[0] >= 10 || m.scores[1] >= 10 }
+    }
+    assert starts > 0
 }

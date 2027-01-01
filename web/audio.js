@@ -15,6 +15,7 @@ export function createAudio() {
   let drone // of the plane, the same way
   let lastTrain = NaN
   let lastHorn = -Infinity // blown for its button
+  let lastMatch = null // as of the last frame: which one, and whether it was over
   let muted = false
   let volume = 1 // of VOLUME, from the settings
   // Sounds made while the browser holds the context back would all play at once later.
@@ -70,6 +71,15 @@ export function createAudio() {
       tone(output, 'sawtooth', pitch, pitch * 0.985, 0.16, 0.5, 0.05)
       setTimeout(() => { if (isRunning()) tone(output, 'sawtooth', pitch, pitch * 0.97, 0.16, 1.5, 0.05) }, 600)
     }
+  }
+
+  // One after the other, "gap" seconds apart.
+  function notes(type, pitches, gap, volume, seconds) {
+    pitches.forEach((pitch, i) => {
+      const note = () => { if (isRunning()) tone(master, type, pitch, pitch * 0.99, volume, seconds, 0.01) }
+      if (i === 0) note()
+      else setTimeout(note, i * gap * 1000)
+    })
   }
 
   // Plays a source through a gain that rises for "attack" seconds and then dies away.
@@ -249,6 +259,22 @@ export function createAudio() {
       }
       drone.gain.setTargetAtTime(loud, context.currentTime, 0.08)
       drone.pan.setTargetAtTime(pan, context.currentTime, 0.05)
+    },
+    // Every frame: whether a match has ended or the next one has begun since the last, in the same one joined.
+    match({ match, slot }) {
+      const last = lastMatch
+      lastMatch = match && { code: match.code, mode: match.mode, over: match.over }
+      if (!isRunning() || !last || !match || last.code !== match.code || last.mode !== match.mode) return
+      if (!last.over && match.over) {
+        const mine = match.rules.teams ? match.teams[slot] : slot
+        hiss(master, 900, 120, 0.3, 0.19)
+        if (match.winner < 0) notes('triangle', [330, 330], 0.2, 0.22, 0.5) // a tie
+        else if (match.winner === mine) notes('triangle', [440, 554, 659, 880], 0.13, 0.24, 0.6)
+        else notes('triangle', [330, 262, 196], 0.22, 0.26, 0.7)
+      } else if (last.over && !match.over) {
+        notes('triangle', [587, 880], 0.14, 0.24, 0.35)
+        tone(master, 'sine', 150, 60, 0.45, 0.2)
+      }
     },
     heal() {
       if (isRunning()) tone(master, 'sine', 440, 880, 0.16, 0.3, 0.06)

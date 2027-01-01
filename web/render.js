@@ -18,7 +18,7 @@ const PLAYERS = 50
 const PLAYER_FLOATS = 22
 const SNIPER = 19 // in a player record: more than 0 while holding a sniper
 const PLANE = 21 // more than 0 in the plane
-const FIGURE_FLOATS = 14
+const FIGURE_FLOATS = 15
 const PLANE_AT = [168, 0, 38] // PLANE_AT in src/plane.blood
 // The hangar's platform, from HANGAR in src/plane.blood: x, y, z and size of the lamps on its edge and on the pillars behind.
 const PLATFORM = [146, 182]
@@ -316,13 +316,14 @@ layout(location = 4) in float bone;
 layout(location = 5) in vec4 hip;  // w: yaw
 layout(location = 6) in vec4 look; // pitch, torso pitch, leg yaw, hit flash or -1 while protected
 layout(location = 7) in vec4 legs; // left thigh and knee, right thigh and knee
-layout(location = 8) in vec2 boots; // left and right pitch
+layout(location = 8) in vec3 boots; // left and right pitch; z: team, 0 for none, 1 blue, 2 orange
 uniform mat4 camera;
 out vec3 v_position;
 out vec3 v_normal;
 out vec4 v_face;
 flat out float v_tone;
 flat out float v_flash;
+flat out float v_team;
 mat3 turn(float a) { return mat3(cos(a), 0.0, -sin(a), 0.0, 1.0, 0.0, sin(a), 0.0, cos(a)); }
 mat3 tilt(float a) { return mat3(1.0, 0.0, 0.0, 0.0, cos(a), sin(a), 0.0, -sin(a), cos(a)); }
 void main() {
@@ -358,6 +359,7 @@ void main() {
   v_face = face;
   v_tone = tone;
   v_flash = look.w;
+  v_team = boots.z;
   gl_Position = camera * vec4(v_position, 1.0);
 }`, `${EDGE}
 in vec3 v_position;
@@ -365,7 +367,12 @@ in vec3 v_normal;
 in vec4 v_face;
 flat in float v_tone;
 flat in float v_flash;
+flat in float v_team;
 out vec4 color;
+// Tints like TEAMS in web/net.js. Blue is nearly as bright as no team, to be seen as well in the dark;
+// orange is brighter than it, for those who cannot tell the colours apart.
+const vec3 BLUE = vec3(0.55, 0.95, 1.7);
+const vec3 ORANGE = vec3(1.9, 1.25, 0.6);
 void main() {
   // Every other pixel: half see-through, without sorting.
   if (v_flash < 0.0 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
@@ -374,6 +381,11 @@ void main() {
   float light = 0.38 + 0.75 * max(dot(n, normalize(vec3(-0.5, 0.75, 0.4))), 0.0) + 0.3 * max(dot(n, v), 0.0);
   vec3 lit = vec3(v_tone, v_tone, v_tone * 1.03) * light;
   lit = mix(lit, vec3(0.92), edge(v_face.xy, v_face.zw, 0.003) * 0.8);
+  if (v_team > 0.5) {
+    // Paler up close, where there is more than enough to see.
+    lit *= mix(vec3(1.0), v_team < 1.5 ? BLUE : ORANGE, 0.65 + 0.35 * smoothstep(5.0, 30.0, distance(v_position, eye)));
+    lit /= max(1.0, max(lit.r, lit.b)); // keeps the hue of what is too bright
+  }
   lit = mix(lit, vec3(1.0), max(v_flash, 0.0) * 0.9);
   color = vec4(mix(lit, SKY, far_fog(v_position)), 1.0);
 }`]
@@ -915,7 +927,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   const modelLayout = [[0, 3], [1, 3], [2, 4], [3, 1], [4, 1]]
   const trainArray = vertexArray([buffer(trainVertices, gl.STATIC_DRAW), modelLayout])
   const trackArray = vertexArray([buffer(trackVertices, gl.STATIC_DRAW), modelLayout])
-  const figureLayout = [[5, 4], [6, 4], [7, 4], [8, 2]]
+  const figureLayout = [[5, 4], [6, 4], [7, 4], [8, 3]]
   const figureArray = vertexArray([buffer(figureVertices, gl.STATIC_DRAW), modelLayout], [figureBuffer, figureLayout, 1])
   const sniperFigureArray = vertexArray([buffer(sniperFigureVertices, gl.STATIC_DRAW), modelLayout], [sniperFigureBuffer, figureLayout, 1])
   const pickupArray = vertexArray([buffer(pickupVertices, gl.STATIC_DRAW), modelLayout], [pickupBuffer, figureLayout, 1])
@@ -1221,7 +1233,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   }
 
   // Animates and packs the living players except "slot"; returns how many there are with each gun.
-  function updateFigures(players, slot, seconds) {
+  function updateFigures(players, teams, slot, seconds) {
     let plain = 0
     let heavy = 0
     for (let i = 0; i < PLAYERS; i++) {
@@ -1292,20 +1304,22 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       // Boots go along with the shins; crouched they are flat, except the one behind the knee.
       out[at + 12] = (legs[0] - legs[1]) * (1 - crouch)
       out[at + 13] = (legs[2] - legs[3]) * (1 - crouch) - 1.2 * (1 - walk) * crouch
+      out[at + 14] = teams ? teams[i] + 1 : 0
     }
     return [plain, heavy]
   }
 
   // The plane in the hangar comes first, then those that fly, my own too; returns how many there are.
-  function updatePlanes(players, parked, view) {
+  function updatePlanes(players, teams, parked, view) {
     let count = 0
-    const put = (x, y, z, yaw, pitch) => {
+    const put = (x, y, z, yaw, pitch, team) => {
       const at = count++ * FIGURE_FLOATS
       planeFigures.fill(0, at, at + FIGURE_FLOATS)
       planeFigures.set([x, y + PLANE_PIVOT - SHOULDER, z, yaw, pitch], at)
+      planeFigures[at + 14] = team + 1
     }
     // Figures are seen farther than walls: from the arena it would give the hangar away.
-    if (parked && Math.hypot(PLANE_AT[0] - view[0], PLANE_AT[2] - view[2]) < 60) put(...PLANE_AT, Math.PI / 2, 0)
+    if (parked && Math.hypot(PLANE_AT[0] - view[0], PLANE_AT[2] - view[2]) < 60) put(...PLANE_AT, Math.PI / 2, 0, -1)
     parkedCount = count
     for (let i = 0; i < PLAYERS && count < PLANES; i++) {
       const p = i * PLAYER_FLOATS
@@ -1318,7 +1332,7 @@ export function createRenderer(canvas, vertices, count, trainParts) {
       const [vx, vy, vz] = players.subarray(p + 3, p + 6)
       const flat = Math.hypot(vx, vz)
       if (flat > 0.5) body.heading = Math.atan2(-vx, -vz)
-      put(players[p], players[p + 1], players[p + 2], body.heading, flat > 0.5 ? Math.atan2(vy, flat) : 0)
+      put(players[p], players[p + 1], players[p + 2], body.heading, flat > 0.5 ? Math.atan2(vy, flat) : 0, teams ? teams[i] : -1)
     }
     return count
   }
@@ -1477,8 +1491,9 @@ export function createRenderer(canvas, vertices, count, trainParts) {
   }
 
   // pickups may be missing, from a server without them. plane is whether it is in the hangar, train where the front of the train is, rushing whether it goes fast.
+  // teams has each player's, -1 for none.
   // With a lens, camera is the wide one.
-  function draw({ camera, lens = null, view, players, targets, pickups = [], plane = false, train = NaN, rushing = false, slot, seconds, aim }) {
+  function draw({ camera, lens = null, view, players, targets, pickups = [], plane = false, train = NaN, rushing = false, teams = null, slot, seconds, aim }) {
     const step = Math.min(seconds, 0.1)
     const alive = slot >= 0 && view[10] > 0
     if (!alive || slot !== lastSlot) resetGun()
@@ -1487,9 +1502,9 @@ export function createRenderer(canvas, vertices, count, trainParts) {
     time += step
     const shownFlash = flash
     if (alive) moveGun(view, step, aim)
-    const [figureCount, sniperFigureCount] = updateFigures(players, slot, step)
+    const [figureCount, sniperFigureCount] = updateFigures(players, teams, slot, step)
     const pickupCount = updatePickups(pickups)
-    const planeCount = updatePlanes(players, plane, view)
+    const planeCount = updatePlanes(players, teams, plane, view)
     const glowCount = addLamps(pickupCount, train, rushing, view)
     const streakCount = updateStreaks(step)
     const targetCount = Math.min(targets.length >> 3, 10)

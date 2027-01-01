@@ -277,17 +277,17 @@ test "shots with a sniper rifle count for nothing, either way" {
 }
 
 test "a cheater is removed and told, the others play on" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         let a = connect(mut s)
         say(mut s, a, "{\"version\":$VERSION,\"name\":\"bot\"}")
         let b = connect(mut s)
         say(mut s, b, "{\"version\":$VERSION,\"name\":\"seba\"}")
         heard(mut s, a)
-        s.players[0].watch.snaps = SNAP_LIMIT
+        s.rooms[0].players[0].watch.snaps = SNAP_LIMIT
         s.tick()
         assert heard(mut s, a) == "closed: $CHEATING"
-        assert s.players[0].conn is .None && s.game.players[0].active == 0.0 && s.players[1].conn == .Some(b)
+        assert s.rooms[0].players[0].conn is .None && s.rooms[0].game.players[0].active == 0.0 && s.rooms[0].players[1].conn == .Some(b)
         assert std.sys.Stdio.Capture.stdout_text()?.contains("bot is removed for cheating: snapping onto players\n")
     }
 }
@@ -308,7 +308,7 @@ test "visitors are told apart by the right address" {
 }
 
 /// Joins through a proxy on this machine and returns the connection.
-fn join_from(mut s: Server, address: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn join_from(mut s: Server, address: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let i = s.find_room()
     s.open(i)
     s.conns[i].peer = ip("127.0.0.1")
@@ -322,24 +322,24 @@ fn join_from(mut s: Server, address: str) -> u64 needs { std.sys.Fs, std.sys.Clo
 }
 
 test "a cheater's address is banned for a day, and nobody else's" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         let a = join_from(mut s, "203.0.113.7")
-        assert s.conns[a].slot == .Some(0)
-        s.players[0].watch.snaps = SNAP_LIMIT
+        assert s.conns[a].seat == .Some(Seat { room: 0, slot: 0 })
+        s.rooms[0].players[0].watch.snaps = SNAP_LIMIT
         s.tick()
         let again = join_from(mut s, "203.0.113.7")
-        assert s.conns[again].slot is .None && heard(mut s, again) == "closed: $BANNED"
+        assert s.conns[again].seat is .None && heard(mut s, again) == "closed: $BANNED"
         let other = join_from(mut s, "203.0.113.8")
-        assert s.conns[other].slot == .Some(0)
+        assert s.conns[other].seat == .Some(Seat { room: 0, slot: 0 })
         // Without an address they are only removed.
-        s.players[0].watch.snaps = SNAP_LIMIT
+        s.rooms[0].players[0].watch.snaps = SNAP_LIMIT
         s.conns[other].visitor = .None
         s.tick()
         assert s.bans.len() == 1
         s.now = BAN_TIME
         let later = join_from(mut s, "203.0.113.7")
-        assert s.conns[later].slot is .Some(_) && s.bans.is_empty()
+        assert s.conns[later].seat is .Some(_) && s.bans.is_empty()
         // Many bans push out the oldest.
         for n in 0..MAX_BANS + 5 { s.ban(.V4(std.sys.Ipv4Addr.from_bits(n.to_u32())), "x") }
         assert s.bans.len() == MAX_BANS && !s.is_banned(.V4(std.sys.Ipv4Addr.from_bits(4)))
@@ -347,7 +347,7 @@ test "a cheater's address is banned for a day, and nobody else's" {
 }
 
 test "a ban is lifted by name, and only that one" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/web")?
         std.sys.Fs.make_dir_all("/build")?
         let s = Server.new("/web", 1, 0)
@@ -398,7 +398,7 @@ test "a snapshot has the bytes web/net.js reads" {
     m.pickups[1].present = false
     let out = std.bytes.Bytes.new()
     put_world(mut out, m)
-    assert out.len() == 1 + 23 + 10 * 11 + 4 * 7 + 1 + 16 + 1 + 19
+    assert out.len() == 1 + 23 + 10 * 11 + 4 * 7 + 1 + 16 + 8 + 1 + 19
     let player: [u8; 24] = [1, 3, 120, 0, 60, 0, 0x10, 0xff, 248, 0, 60, 0, 128, 0xd0, 0x8a, 1, 90, 44, 1, 2, 0, 255, 128, 1]
     assert out.view_of()[0..24] == player
     let r = std.bytes.Reader.new(out.view_of()[24..])
@@ -411,7 +411,9 @@ test "a snapshot has the bytes web/net.js reads" {
         assert k.u8() == .Some(if i == 1 { 0u8 } else { 1u8 })
     }
     let event: [u8; 20] = [1, 7, 0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40, 0, 129, 0, 255, 49, 3]
-    assert out.byte(162) == 1 && out.view_of()[179..] == event
+    assert out.byte(162) == 1 && out.view_of()[187..] == event
+    let standing: [u8; 8] = [0, 255, 0, 0, 0, 0, 255, 255]
+    assert out.view_of()[179..187] == standing
     assert std.bytes.load_u32_le(out, 163) == blood_fps.NEVER_HIT && std.bytes.load_u32_le(out, 175) == 0
     // Without a sniper rifle the last byte is 0.
     m.players[3].sniper = 0.0
@@ -438,10 +440,12 @@ test "a snapshot has the bytes web/net.js reads" {
 
 // Connections
 
+/// What a roster message says about the public free-for-all.
+const FFA: str = "{\"code\":\"\",\"mode\":\"ffa\",\"host\":-1,\"rules\":{\"teams\":false,\"kills\":0,\"minutes\":0,\"friendly\":false,\"snipers\":1}}"
 const MASK: [u8; 4] = [1, 2, 3, 4]
 const HANDSHAKE: str = "GET /ws HTTP/1.1\r\nHost: a:1\r\nOrigin: http://a:1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
 
-fn connect(mut s: Server) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn connect(mut s: Server) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let i = s.find_room()
     s.open(i)
     s.conns[i].inbox.push_str(HANDSHAKE)
@@ -453,12 +457,12 @@ fn connect(mut s: Server) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdi
 }
 
 /// Sends one frame from the client.
-fn frame(mut s: Server, i: u64, fin: bool, opcode: u8, payload: [u8]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn frame(mut s: Server, i: u64, fin: bool, opcode: u8, payload: [u8]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     http.ws_encode_frame_into(mut s.conns[i].inbox, fin, opcode, payload, .Some(MASK))
     s.received(i)
 }
 
-fn say(mut s: Server, i: u64, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn say(mut s: Server, i: u64, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     frame(mut s, i, true, http.WS_OPCODE_TEXT, text)
 }
 
@@ -478,15 +482,15 @@ fn heard(mut s: Server, i: u64) -> str {
 }
 
 test "players join, get names, talk, come back and leave" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         let a = connect(mut s)
         say(mut s, a, "{\"version\":$VERSION,\"name\":\" Se\u{200b}ba \",\"id\":\"one\",\"more\":[1]}")
-        assert heard(mut s, a) == "{\"slot\":0,\"roster\":[[0,\"Seba\"]]}"
+        assert heard(mut s, a) == "{\"slot\":0,\"match\":$FFA,\"roster\":[[0,\"Seba\",-1]]}"
         let b = connect(mut s)
         say(mut s, b, "{\"version\":$VERSION,\"name\":\"seba\"}")
-        assert heard(mut s, b) == "{\"slot\":1,\"roster\":[[0,\"Seba\"],[1,\"seba 2\"]]}"
-        assert heard(mut s, a) == "{\"roster\":[[0,\"Seba\"],[1,\"seba 2\"]]}"
+        assert heard(mut s, b) == "{\"slot\":1,\"match\":$FFA,\"roster\":[[0,\"Seba\",-1],[1,\"seba 2\",-1]]}"
+        assert heard(mut s, a) == "{\"match\":$FFA,\"roster\":[[0,\"Seba\",-1],[1,\"seba 2\",-1]]}"
 
         say(mut s, a, "{\"chat\":\"say \\\"hi\\\"\\u0007\"}")
         assert heard(mut s, a) == heard(mut s, b)
@@ -494,23 +498,23 @@ test "players join, get names, talk, come back and leave" {
         assert heard(mut s, b) == "{\"chat\":\"say \\\"hi\\\"\",\"slot\":0}"
         for i in 0..9u64 { say(mut s, b, "{\"chat\":\"$i\"}") }
         heard(mut s, a)
-        assert s.players[1].chats < 1.0
+        assert s.rooms[0].players[1].chats.left < 1.0
 
         // The same page again takes its old place.
         let c = connect(mut s)
         say(mut s, c, "{\"version\":$VERSION,\"name\":\"Seba\",\"id\":\"one\"}")
         assert heard(mut s, a).ends_with("closed: joined again") && s.conns[a].stage == .Closing
-        assert s.players[0].conn == .Some(c) && s.players[0].name == "Seba"
+        assert s.rooms[0].players[0].conn == .Some(c) && s.rooms[0].players[0].name == "Seba"
         s.closed(a)
-        assert s.players[0].conn == .Some(c)
+        assert s.rooms[0].players[0].conn == .Some(c)
         s.closed(c)
-        assert s.players[0].conn is .None && s.game.players[0].active == 0.0
-        assert std.sys.Stdio.Capture.stdout_text()? == "Seba joined, 1 playing\nseba 2 joined, 2 playing\nSeba left, 1 playing\nSeba joined, 2 playing\nSeba left, 1 playing\n"
+        assert s.rooms[0].players[0].conn is .None && s.rooms[0].game.players[0].active == 0.0
+        assert std.sys.Stdio.Capture.stdout_text()? == "Seba joined free-for-all, 1 playing\nseba 2 joined free-for-all, 2 playing\nSeba left free-for-all, 1 playing\nSeba joined free-for-all, 2 playing\nSeba left free-for-all, 1 playing\n"
     }
 }
 
 test "bad messages end the connection with a reason" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         for text in ["", "{", "null", "5", "[]", "{\"version\":$VERSION,\"name\":5}", "{}", "{\"version\":$VERSION,\"name\":\"x\"} y"] {
             let i = connect(mut s)
@@ -523,12 +527,12 @@ test "bad messages end the connection with a reason" {
         assert heard(mut s, i) == "closed: bad name"
         // Nothing after that counts.
         say(mut s, i, "{\"version\":$VERSION,\"name\":\"x\"}")
-        assert s.conns[i].slot is .None && s.conns[i].inbox.is_empty() && heard(mut s, i) == ""
+        assert s.conns[i].seat is .None && s.conns[i].inbox.is_empty() && heard(mut s, i) == ""
         for i in 0..blood_fps.MAX_PLAYERS {
             let c = connect(mut s)
             say(mut s, c, "{\"version\":$VERSION,\"name\":\"x\"}")
         }
-        assert s.players[49].name == "x 50"
+        assert s.rooms[0].players[49].name == "x 50"
         let last = connect(mut s)
         say(mut s, last, "{\"version\":$VERSION,\"name\":\"x\"}")
         assert heard(mut s, last) == "closed: server full"
@@ -536,19 +540,19 @@ test "bad messages end the connection with a reason" {
 }
 
 test "a page of another version can't join" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         for version in ["", "\"version\":null,", "\"version\":${VERSION - 1},", "\"version\":${VERSION + 1},"] {
             let i = connect(mut s)
             say(mut s, i, "{$version\"name\":\"x\"}")
-            assert heard(mut s, i) == "closed: $VERSION_MISMATCH" && s.conns[i].slot is .None
+            assert heard(mut s, i) == "closed: $VERSION_MISMATCH" && s.conns[i].seat is .None
             s.closed(i)
         }
     }
 }
 
 test "frames: fragments, pings, and broken ones" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         let i = connect(mut s)
         // Cut in the middle of a letter.
@@ -557,7 +561,7 @@ test "frames: fragments, pings, and broken ones" {
         frame(mut s, i, true, 9, "hello")
         assert heard(mut s, i) == "<10>"
         frame(mut s, i, true, 0, std.bytes.of_str("\u{e9}\"}").view_of()[1..])
-        assert s.players[0].name == "\u{e9}"
+        assert s.rooms[0].players[0].name == "\u{e9}"
         heard(mut s, i)
         // Too much in pieces, a continuation of nothing, a message inside another, not masked.
         let big = std.bytes.Bytes.zeroed(5000)
@@ -586,7 +590,7 @@ test "frames: fragments, pings, and broken ones" {
 }
 
 test "connections that say nothing or too much are given up" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         let s = Server.new("/web", 1, 0)
         let i = connect(mut s)
         s.now = 4 * SECOND
@@ -603,9 +607,9 @@ test "connections that say nothing or too much are given up" {
         assert !s.is_over(j)
         // It never reads: snapshots stop, but the match goes on.
         for t in 0..3000u64 { s.tick() }
-        assert s.conns[j].outbox.len() < 40000 && s.game.ticks == 3000
+        assert s.conns[j].outbox.len() < 40000 && s.rooms[0].game.ticks == 3000
         for t in 0..700u64 { s.tick() }
-        assert s.players[0].conn is .None
+        assert s.rooms[0].players[0].conn is .None
 
         // All places taken by half requests: the oldest makes room.
         for n in 0..MAX_CONNS {
@@ -617,7 +621,7 @@ test "connections that say nothing or too much are given up" {
 }
 
 test "HTTP answers" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
         std.sys.Fs.make_dir_all("/web")?
         std.sys.Fs.write("/web/index.html", b"<p>")?
         let s = Server.new("/web", 1, 0)
@@ -646,6 +650,566 @@ test "HTTP answers" {
             assert answer.contains("Cache-Control: no-cache\r\n") && answer.contains("X-Content-Type-Options: nosniff\r\n")
             assert (s.conns[i].stage == .Http) == stays
             s.closed(i)
+        }
+    }
+}
+
+// Rooms
+
+const ANY_RULES: str = "{\"teams\":true,\"kills\":30,\"minutes\":5,\"friendly\":true,\"snipers\":2}"
+
+/// Somebody joins; `more` is what else the page says, starting with a comma.
+fn join_as(mut s: Server, name: str, more: str) -> u64
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    let i = connect(mut s)
+    say(mut s, i, "{\"version\":$VERSION,\"name\":\"$name\"$more}")
+    i
+}
+
+/// Makes a private match and returns its maker, who has heard the first roster.
+fn make(mut s: Server, name: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    join_as(mut s, name, ",\"match\":\"new\",\"rules\":$ANY_RULES")
+}
+
+fn seat(room: u64, slot: u64) -> Option<Seat> { .Some(Seat { room, slot }) }
+
+/// A connection and a player that point at each other, in every room, and a host who is there.
+fn is_sound(s: Server) -> bool {
+    for i in 0..s.conns.len() {
+        if s.conns[i].seat is .Some(at) && s.rooms[at.room].players[at.slot].conn != .Some(i) { return false }
+    }
+    for k in 0..s.rooms.len() {
+        for slot in 0..s.rooms[k].players.len() {
+            let is_active = s.rooms[k].game.players[slot].active != 0.0
+            if s.rooms[k].players[slot].conn is .Some(i) {
+                if s.conns[i].seat != seat(k, slot) || !is_active { return false }
+            } else if is_active {
+                return false
+            }
+        }
+        if s.rooms[k].host is .Some(slot) {
+            if k < PUBLIC_ROOMS || s.rooms[k].players[slot].conn is .None { return false }
+        } else if k >= PUBLIC_ROOMS && s.rooms[k].player_count() > 0 {
+            return false
+        }
+    }
+    true
+}
+
+test "codes use all their letters, and only those" {
+    assert code_of(0) == "aaaaaa" && code_of(CODES - 1) == "999999" && code_of(1) == "baaaaa"
+    let count: u64 = 1
+    for i in 0..CODE_LENGTH { count *= CODE_LETTERS.len() }
+    assert count == CODES
+    provide { std.sys.Random.Live } {
+        let s = Server.new("/web", 1, 0)
+        assert s.new_code() is .Some(a) && s.new_code() is .Some(b) && a != b && a.len() == 6
+    }
+}
+
+test "everybody joins the match they ask for" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = join_as(mut s, "a", "")
+        let b = join_as(mut s, "b", ",\"match\":\"ffa\",\"rules\":$ANY_RULES")
+        let c = join_as(mut s, "a", ",\"match\":\"teams\",\"rules\":$ANY_RULES")
+        assert s.conns[a].seat == seat(0, 0) && s.conns[b].seat == seat(0, 1) && s.conns[c].seat == seat(1, 0)
+        assert s.rooms[0].game.rules == blood_fps.FREE_FOR_ALL && s.rooms[1].game.rules == blood_fps.TEAM_DEATHMATCH
+        assert heard(mut s, c) == "{\"slot\":0,\"match\":{\"code\":\"\",\"mode\":\"teams\",\"host\":-1,\"rules\":{\"teams\":true,\"kills\":75,\"minutes\":10,\"friendly\":false,\"snipers\":1}},\"roster\":[[0,\"a\",0]]}"
+        let d = make(mut s, "a")
+        assert s.conns[d].seat == seat(2, 0)
+        let code = s.rooms[2].code.clone()
+        assert code.len() == 6
+        assert heard(mut s, d) == "{\"slot\":0,\"match\":{\"code\":\"$code\",\"mode\":\"private\",\"host\":0,\"rules\":$ANY_RULES},\"roster\":[[0,\"a\",0]]}"
+        // Typed by hand.
+        let e = join_as(mut s, "e", ",\"match\":\" ${code.upper()} \"")
+        assert s.conns[e].seat == seat(2, 1)
+        assert heard(mut s, d).ends_with("\"roster\":[[0,\"a\",0],[1,\"e\",1]]}") && heard(mut s, e).starts_with("{\"slot\":1,")
+        // Without rules a new match is like the public one.
+        let f = join_as(mut s, "f", ",\"match\":\"new\"")
+        assert s.conns[f].seat == seat(3, 0) && s.rooms[3].code != code && s.rooms[3].game.rules == blood_fps.FREE_FOR_ALL
+        for wrong in ["", " ", "abcdef", "${code}x", "private", "0", "-1", "\\u0000"] {
+            let i = join_as(mut s, "x", ",\"match\":\"$wrong\"")
+            assert heard(mut s, i) == "closed: no such match" && s.conns[i].seat is .None
+            s.closed(i)
+        }
+        for wrong in ["5", "[]", "{}", "true"] {
+            let i = join_as(mut s, "x", ",\"match\":$wrong")
+            assert heard(mut s, i) == "closed: bad message"
+            s.closed(i)
+        }
+        assert is_sound(s)
+        let logged = std.sys.Stdio.Capture.stdout_text()?
+        assert logged.contains("e joined private match 1, 2 playing\n") && !logged.contains(code)
+    }
+}
+
+test "rules from a page are limited, and have to be whole" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let wild = [
+            ("-1", "-9223372036854775808", "-5", 0u32, 0u32, 0u32), ("501", "61", "3", 500, 60, 2)
+            ("9223372036854775807", "4294967297", "4294967296", 500, 60, 2)
+        ]
+        for (kills, minutes, snipers, k, m, n) in wild {
+            let i = join_as(mut s, "x", ",\"match\":\"new\",\"rules\":{\"teams\":false,\"kills\":$kills,\"minutes\":$minutes,\"friendly\":true,\"snipers\":$snipers}")
+            let .Some(at) = s.conns[i].seat else { continue }
+            let want = blood_fps.Rules { teams: false, kills: k, minutes: m, friendly_fire: false, snipers: n }
+            assert s.rooms[at.room].game.rules == want
+        }
+        assert s.rooms[4].player_count() == 1 && s.rooms[5].player_count() == 0
+        let bad = [
+            "{}", "5", "\"x\"", "[]", "{\"teams\":true}", ANY_RULES.replace("30", "3.5"), ANY_RULES.replace("30", "1e99")
+            ANY_RULES.replace("30", "99999999999999999999"), ANY_RULES.replace("30", "\"30\""), ANY_RULES.replace("30", "null")
+            ANY_RULES.replace("true", "1")
+        ]
+        for rules in bad {
+            let i = join_as(mut s, "x", ",\"match\":\"new\",\"rules\":$rules")
+            assert heard(mut s, i) == "closed: bad message"
+            s.closed(i)
+        }
+        let host = make(mut s, "h")
+        for rules in bad {
+            if s.conns[host].seat is .None { host = make(mut s, "h") }
+            heard(mut s, host)
+            say(mut s, host, "{\"rules\":$rules}")
+            assert heard(mut s, host) == "closed: bad message" && s.conns[host].seat is .Some(_)
+            s.closed(host)
+        }
+        assert is_sound(s)
+    }
+}
+
+test "what is said and done stays in the room" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = join_as(mut s, "a", "")
+        let b = join_as(mut s, "b", ",\"match\":\"teams\"")
+        let c = make(mut s, "c")
+        let d = join_as(mut s, "d", ",\"match\":\"${s.rooms[2].code}\"")
+        for i in [a, b, c, d] { heard(mut s, i) }
+        say(mut s, c, "{\"chat\":\"psst\"}")
+        assert heard(mut s, c) == "{\"chat\":\"psst\",\"slot\":0}" && heard(mut s, d) == "{\"chat\":\"psst\",\"slot\":0}"
+        assert heard(mut s, a) == "" && heard(mut s, b) == ""
+        s.closed(d)
+        assert heard(mut s, a) == "" && heard(mut s, b) == "" && heard(mut s, c).contains("\"roster\":[[0,\"c\",0]]")
+        s.tick()
+        s.tick()
+        for i in [a, b, c] { assert heard(mut s, i) == "<2>" }
+        // Somebody hit here is not hit there.
+        s.rooms[2].game.players[0].health = 50.0
+        assert s.rooms[0].game.players[0].health == 100.0 && s.rooms[1].game.players[0].health == 100.0
+    }
+}
+
+test "only the host changes the rules, which starts the match anew" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = make(mut s, "a")
+        let b = join_as(mut s, "b", ",\"match\":\"${s.rooms[2].code}\"")
+        let p = join_as(mut s, "p", "")
+        for t in 0..9u64 { s.tick() }
+        for i in [a, b, p] { heard(mut s, i) }
+        let solo = "{\"teams\":false,\"kills\":5,\"minutes\":0,\"friendly\":false,\"snipers\":0}"
+        say(mut s, b, "{\"rules\":$solo}")
+        say(mut s, p, "{\"rules\":$solo}")
+        assert heard(mut s, a) == "" && heard(mut s, b) == "" && heard(mut s, p) == ""
+        assert s.rooms[2].game.rules.kills == 30 && s.rooms[0].game.rules == blood_fps.FREE_FOR_ALL
+        s.rooms[2].game.players[0].kills = 3.0
+        say(mut s, a, "{\"rules\":$solo}")
+        assert s.rooms[2].game.rules.kills == 5 && s.rooms[2].game.players[0].kills == 0.0 && s.rooms[2].game.started == 9
+        assert heard(mut s, a).ends_with("\"host\":0,\"rules\":$solo},\"roster\":[[0,\"a\",-1],[1,\"b\",-1]]}")
+        assert heard(mut s, b).starts_with("{\"match\":") && heard(mut s, p) == ""
+        // And back to teams.
+        say(mut s, a, "{\"rules\":$ANY_RULES}")
+        assert heard(mut s, b).ends_with("[[0,\"a\",0],[1,\"b\",1]]}")
+        // Not as often as they like.
+        for n in 0..40u64 { say(mut s, a, "{\"rules\":$solo}") }
+        say(mut s, a, "{\"rules\":$ANY_RULES}")
+        assert !s.rooms[2].game.rules.teams
+        for t in 0..121u64 { s.tick() }
+        say(mut s, a, "{\"rules\":$ANY_RULES}")
+        assert s.rooms[2].game.rules.teams && s.conns[a].stage == .Socket
+    }
+}
+
+test "who was there first becomes the next host" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = make(mut s, "a")
+        let more = ",\"match\":\"${s.rooms[2].code}\""
+        let b = join_as(mut s, "b", more)
+        let c = join_as(mut s, "c", more)
+        s.closed(b)
+        // In a lower slot than c, but later.
+        let d = join_as(mut s, "d", more)
+        assert s.conns[d].seat == seat(2, 1) && s.rooms[2].host == .Some(0)
+        heard(mut s, c)
+        s.closed(a)
+        assert s.rooms[2].host == .Some(2) && heard(mut s, c).contains("\"host\":2,")
+        say(mut s, d, "{\"kick\":2}")
+        assert s.conns[c].seat is .Some(_)
+        s.closed(c)
+        s.closed(d)
+        assert s.rooms[2].host is .None && is_sound(s)
+        let e = join_as(mut s, "e", more)
+        assert s.rooms[2].host == .Some(0) && s.conns[e].seat == seat(2, 0)
+        // A public match has no host, whoever comes and goes.
+        let f = join_as(mut s, "f", "")
+        join_as(mut s, "g", "")
+        s.closed(f)
+        assert s.rooms[0].host is .None && is_sound(s)
+    }
+}
+
+test "the host removes players, who can't come back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = make(mut s, "a")
+        let more = ",\"match\":\"${s.rooms[2].code}\""
+        let b = join_as(mut s, "b", "$more,\"id\":\"bb\"")
+        let c = join_as(mut s, "c", "$more,\"id\":\"cc\"")
+        s.conns[b].visitor = ip("203.0.113.7")
+        for i in [a, b, c] { heard(mut s, i) }
+        // Not by others, not themselves, not nobody.
+        say(mut s, b, "{\"kick\":0}")
+        say(mut s, b, "{\"kick\":2}")
+        for slot in [0u64, 3, 49] { say(mut s, a, "{\"kick\":$slot}") }
+        for i in [a, b, c] { assert heard(mut s, i) == "" && s.conns[i].seat is .Some(_) }
+        say(mut s, a, "{\"kick\":1}")
+        assert heard(mut s, b) == "closed: $REMOVED" && s.conns[b].seat is .None && s.conns[b].stage == .Closing
+        assert heard(mut s, c).ends_with("\"roster\":[[0,\"a\",0],[2,\"c\",0]]}") && is_sound(s)
+        // What they still send goes nowhere, and their hanging up takes nobody else's slot.
+        let d = join_as(mut s, "d", "$more,\"id\":\"dd\"")
+        assert s.conns[d].seat == seat(2, 1)
+        say(mut s, b, "{\"chat\":\"still here\"}")
+        frame(mut s, b, true, 2, steps(1, 1))
+        s.closed(b)
+        assert s.conns[d].seat == seat(2, 1) && is_sound(s)
+        // Same page, or same address with another page.
+        let again = join_as(mut s, "b", "$more,\"id\":\"bb\"")
+        assert heard(mut s, again) == "closed: $REMOVED"
+        let elsewhere = connect(mut s)
+        s.conns[elsewhere].visitor = ip("203.0.113.7")
+        say(mut s, elsewhere, "{\"version\":$VERSION,\"name\":\"b\",\"id\":\"new\"$more}")
+        assert heard(mut s, elsewhere) == "closed: $REMOVED" && s.conns[elsewhere].seat is .None
+        // Everywhere else they are welcome, and nobody is banned.
+        let public = join_as(mut s, "b", ",\"id\":\"bb\"")
+        assert s.conns[public].seat == seat(0, 0) && s.bans.is_empty()
+        for wrong in ["-1", "50", "4294967296", "-9223372036854775808", "9223372036854775807", "1.5", "1e3", "\"1\"", "[1]"] {
+            let host = make(mut s, "h")
+            heard(mut s, host)
+            say(mut s, host, "{\"kick\":$wrong}")
+            assert heard(mut s, host) == "closed: bad message"
+            s.closed(host)
+        }
+        assert is_sound(s)
+    }
+}
+
+test "removing one of a home leaves the others alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = make(mut s, "a")
+        let more = ",\"match\":\"${s.rooms[2].code}\""
+        let b = join_as(mut s, "b", "$more,\"id\":\"bb\"")
+        s.conns[a].visitor = ip("203.0.113.7")
+        s.conns[b].visitor = ip("203.0.113.7")
+        say(mut s, a, "{\"kick\":1}")
+        assert !s.rooms[2].was_removed("", ip("203.0.113.7")) && s.rooms[2].was_removed("bb", .None)
+        // Nobody in particular is removed by having no id or address.
+        assert !s.rooms[2].was_removed("", .None)
+        for n in 0..MAX_REMOVED + 5 { s.rooms[2].remember_removed("$n", .None) }
+        assert s.rooms[2].removed.len() == MAX_REMOVED && !s.rooms[2].was_removed("4", .None) && s.rooms[2].was_removed("5", .None)
+    }
+}
+
+test "players change teams, but don't tip a public match" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let all = [join_as(mut s, "x", ",\"match\":\"teams\"") for i in 0..3u64]
+        assert s.rooms[1].game.teams[0] == 0 && s.rooms[1].game.teams[1] == 1 && s.rooms[1].game.teams[2] == 0
+        for i in all { heard(mut s, i) }
+        // 2 to 1: nobody can join the bigger one, or their own again.
+        say(mut s, all[1], "{\"team\":0}")
+        say(mut s, all[0], "{\"team\":0}")
+        assert heard(mut s, all[2]) == "" && s.rooms[1].game.teams[1] == 1
+        say(mut s, all[0], "{\"team\":1}")
+        s.tick()
+        assert s.rooms[1].game.teams[0] == 1 && heard(mut s, all[2]).ends_with("[[0,\"x\",1],[1,\"x 2\",1],[2,\"x 3\",0]]}")
+        // Among friends any teams will do.
+        let a = make(mut s, "a")
+        let b = join_as(mut s, "b", ",\"match\":\"${s.rooms[2].code}\"")
+        say(mut s, b, "{\"team\":0}")
+        assert s.rooms[2].game.teams[1] == 0
+        // Without teams there is nothing to change.
+        let c = join_as(mut s, "c", "")
+        heard(mut s, c)
+        say(mut s, c, "{\"team\":1}")
+        assert heard(mut s, c) == "" && s.rooms[0].game.teams[0] == blood_fps.NO_TEAM
+        for wrong in ["-1", "2", "4294967296", "0.5", "null", "true"] {
+            let i = join_as(mut s, "w", "")
+            heard(mut s, i)
+            say(mut s, i, "{\"team\":$wrong}")
+            assert heard(mut s, i) == "closed: bad message"
+            s.closed(i)
+        }
+        // Changing over and over is no way to get a new life each time.
+        for n in 0..50u64 { say(mut s, b, "{\"team\":${n % 2}}") }
+        assert s.rooms[2].players[1].orders.left < 1.0 && s.conns[b].stage == .Socket
+        // It doesn't cost them their chat.
+        heard(mut s, b)
+        say(mut s, b, "{\"chat\":\"hi\"}")
+        assert heard(mut s, b).contains("hi") && is_sound(s) && s.conns[a].stage == .Socket
+    }
+}
+
+test "changing teams all at once tells everybody only once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let all = [join_as(mut s, "x", ",\"match\":\"teams\"") for i in 0..9u64]
+        for i in all { heard(mut s, i) }
+        for n in 0..6u64 {
+            for i in all { say(mut s, i, "{\"team\":${(n + i) % 2}}") }
+        }
+        assert heard(mut s, all[0]) == ""
+        s.tick()
+        assert heard(mut s, all[0]).split("roster").len() == 2
+        s.tick()
+        assert heard(mut s, all[0]) == "<2>" && is_sound(s)
+    }
+}
+
+test "strangers get even teams for the next match, friends keep theirs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let all = [join_as(mut s, "x", ",\"match\":\"teams\"") for i in 0..6u64]
+        make(mut s, "a")
+        let more = ",\"match\":\"${s.rooms[2].code}\""
+        for i in 0..3u64 { join_as(mut s, "b", more) }
+        s.tick()
+        // All of one team leave, and all friends want to be together.
+        for i in 0..3u64 { s.closed(all[i * 2]) }
+        for slot in 0..4u64 { s.rooms[2].game.set_team(slot, 0) }
+        for k in [1u64, 2] { s.rooms[k].game.scores = [75, 0] }
+        for t in 0..blood_fps.OVER_TICKS {
+            s.tick()
+            heard(mut s, all[1])
+            assert s.rooms[1].game.is_over() && s.rooms[2].game.is_over()
+        }
+        s.tick()
+        assert !s.rooms[1].game.is_over() && s.rooms[1].game.scores == [0u32; 2]
+        let sizes = [0u64, 0]
+        for team in s.rooms[1].game.teams { if team >= 0 { sizes[team.to_u64()] += 1 } }
+        assert sizes[0] + sizes[1] == 3 && sizes[0] > 0 && sizes[1] > 0
+        assert heard(mut s, all[1]).contains("\"roster\":") && is_sound(s)
+        for slot in 0..4u64 { assert s.rooms[2].game.teams[slot] == 0 }
+    }
+}
+
+test "an empty private match is kept for a minute, standing still" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, SECOND)
+        let a = make(mut s, "a")
+        let code = s.rooms[2].code.clone()
+        for t in 0..10u64 { s.tick() }
+        // Somebody is there: it stays however long it takes.
+        s.now += 1000 * SECOND
+        s.closed(a)
+        for t in 0..10u64 { s.tick() }
+        assert s.rooms[2].game.ticks == 10 && s.rooms[0].game.ticks == 20 && s.ticks == 20
+        s.now += KEEP_EMPTY - 1
+        let b = join_as(mut s, "b", ",\"match\":\"$code\"")
+        assert s.conns[b].seat == seat(2, 0) && s.rooms[2].game.rules.kills == 30
+        // Steps are checked against the clock of their own match.
+        frame(mut s, b, true, 2, look_message(1, 10.0, 0.0, 0.0))
+        assert s.conns[b].stage == .Socket && s.rooms[2].players[0].input.queue.len() == 1
+        frame(mut s, b, true, 2, look_message(1, 15.0, 0.0, 0.0))
+        assert heard(mut s, b).ends_with("closed: bad message")
+        // Closing already; the minute starts when they are gone.
+        s.closed(b)
+        s.now += KEEP_EMPTY
+        let c = join_as(mut s, "c", ",\"match\":\"$code\"")
+        assert heard(mut s, c) == "closed: no such match"
+    }
+}
+
+test "the private match that is empty the longest makes room" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, SECOND)
+        let hosts = [make(mut s, "h") for i in 0..MAX_PRIVATE]
+        assert is_sound(s)
+        for k in 0..s.rooms.len() {
+            for other in PUBLIC_ROOMS..k { assert s.rooms[k].code != s.rooms[other].code }
+        }
+        let refused = make(mut s, "x")
+        assert heard(mut s, refused) == "closed: too many private matches" && s.conns[refused].seat is .None
+        let old = s.rooms[7].code.clone()
+        s.rooms[7].remember_removed("bad", .None)
+        for n in [5u64, 9, 2] {
+            s.now += SECOND
+            s.closed(hosts[n])
+        }
+        let first = make(mut s, "x")
+        assert s.conns[first].seat == seat(7, 0) && s.rooms[7].code != old && s.rooms[7].game.ticks == 0
+        // Nothing of the old match is left.
+        assert !s.rooms[7].was_removed("bad", .None) && s.find_code(old) is .None
+        assert s.conns[make(mut s, "y")].seat == seat(11, 0) && s.conns[make(mut s, "z")].seat == seat(4, 0)
+        assert heard(mut s, make(mut s, "x")) == "closed: too many private matches" && is_sound(s)
+        // A page that is in one and asks for another gives up its own.
+        say(mut s, hosts[0], "{\"chat\":\"x\"}")
+        s.rooms[2].players[0].id = "me"
+        let moved = join_as(mut s, "me", ",\"id\":\"me\",\"match\":\"new\"")
+        assert s.conns[moved].seat == seat(2, 0) && s.conns[hosts[0]].seat is .None && is_sound(s)
+    }
+}
+
+test "making matches over and over takes them from nobody else" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, SECOND)
+        let a = make(mut s, "a")
+        let code = s.rooms[2].code.clone()
+        s.closed(a)
+        for n in 0..60u64 {
+            s.now += SECOND / 10
+            let i = connect(mut s)
+            s.conns[i].visitor = ip("203.0.113.7")
+            say(mut s, i, "{\"version\":$VERSION,\"name\":\"x\",\"match\":\"new\"}")
+            assert s.conns[i].seat is .Some(at) && at.room > 2
+            s.closed(i)
+        }
+        assert s.find_code(code) == .Some(2)
+    }
+}
+
+test "nobody can take all the private matches" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, SECOND)
+        let all: Vec<u64> = []
+        for n in 0..MAX_MADE + 1 {
+            let i = connect(mut s)
+            s.conns[i].visitor = ip("203.0.113.7")
+            say(mut s, i, "{\"version\":$VERSION,\"name\":\"x\",\"match\":\"new\"}")
+            assert (s.conns[i].seat is .Some(_)) == (n < MAX_MADE)
+            all.push(i)
+        }
+        assert heard(mut s, all[MAX_MADE]) == "closed: too many private matches"
+        // Others still can, and so can they once one of theirs is empty.
+        assert s.conns[make(mut s, "y")].seat is .Some(_)
+        s.closed(all[0])
+        let i = connect(mut s)
+        s.conns[i].visitor = ip("203.0.113.7")
+        say(mut s, i, "{\"version\":$VERSION,\"name\":\"x\",\"match\":\"new\"}")
+        assert s.conns[i].seat is .Some(_) && is_sound(s)
+    }
+}
+
+test "the same page again is found in every room" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = join_as(mut s, "a", ",\"id\":\"one\",\"match\":\"teams\"")
+        let b = join_as(mut s, "a", ",\"id\":\"one\",\"match\":\"new\"")
+        assert heard(mut s, a).ends_with("closed: joined again") && s.conns[b].seat == seat(2, 0)
+        let c = join_as(mut s, "a", ",\"id\":\"one\",\"match\":\"${s.rooms[2].code}\"")
+        assert s.conns[b].seat is .None && s.conns[c].seat == seat(2, 0) && s.rooms[2].host == .Some(0) && is_sound(s)
+        let long = "x"
+        for i in 0..MAX_ID { long.push("x") }
+        assert heard(mut s, join_as(mut s, "a", ",\"id\":\"$long\"")) == "closed: bad message"
+    }
+}
+
+test "a full room turns away only those who want into it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        make(mut s, "h")
+        let more = ",\"match\":\"${s.rooms[2].code}\""
+        for i in 1..blood_fps.MAX_PLAYERS { join_as(mut s, "x", more) }
+        assert heard(mut s, join_as(mut s, "x", more)) == "closed: server full"
+        assert s.conns[join_as(mut s, "x", "")].seat == seat(0, 0) && is_sound(s)
+    }
+}
+
+test "cheaters and the absent are removed from any room" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = make(mut s, "a")
+        let b = join_as(mut s, "b", ",\"match\":\"${s.rooms[2].code}\"")
+        let c = join_as(mut s, "c", ",\"match\":\"teams\"")
+        s.conns[a].visitor = ip("203.0.113.7")
+        for i in [a, b, c] { heard(mut s, i) }
+        s.rooms[2].players[0].watch.snaps = SNAP_LIMIT
+        s.rooms[1].players[0].input.silent = IDLE_TICKS
+        s.tick()
+        assert heard(mut s, a) == "closed: $CHEATING" && heard(mut s, c) == "closed: you were away too long"
+        assert s.bans.len() == 1 && s.rooms[2].host == .Some(1) && heard(mut s, b).contains("\"host\":1,")
+        // Both at once, the host among them.
+        let d = join_as(mut s, "d", ",\"match\":\"${s.rooms[2].code}\"")
+        for slot in 0..2u64 { s.rooms[2].players[slot].watch.snaps = SNAP_LIMIT }
+        s.tick()
+        assert s.conns[b].seat is .None && s.conns[d].seat is .None && s.rooms[2].host is .None && is_sound(s)
+        join_as(mut s, "e", "")
+        make(mut s, "f")
+        s.kick_all("the server stopped")
+        for k in 0..s.rooms.len() { assert s.rooms[k].player_count() == 0 }
+    }
+}
+
+test "players say one thing at a time, and nothing unknown" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let long = "{\"x\":\""
+        for i in 0..600u64 { long.push("x") }
+        long.push("\"}")
+        for wrong in ["", "{}", "5", "{\"chat\":null}", "{\"chat\":5}", "{\"host\":1}", "{\"slot\":0}", long.clone()] {
+            let i = join_as(mut s, "x", "")
+            heard(mut s, i)
+            say(mut s, i, wrong)
+            assert heard(mut s, i) == "closed: bad message"
+            s.closed(i)
+        }
+        let i = join_as(mut s, "x", "")
+        heard(mut s, i)
+        for n in 0..9u64 { say(mut s, i, "{\"chat\":\"${long.replace("\"", "")}\"}") }
+        assert s.conns[i].stage == .Socket && s.rooms[0].players[0].chats.left < 1.0
+    }
+}
+
+test "a snapshot says how the match stands" {
+    let rules = blood_fps.Rules { minutes: 2, ..blood_fps.TEAM_DEATHMATCH }
+    let m = blood_fps.Match.with_rules(1, rules)
+    m.scores = [258, 7]
+    let at: u64 = 1 + 10 * 11 + 4 * 7 + 1 + 16
+    let out = std.bytes.Bytes.new()
+    put_world(mut out, m)
+    let playing: [u8; 8] = [0, 255, 2, 1, 7, 0, 120, 0]
+    assert out.view_of()[at..at + 8] == playing && out.len() == at + 9
+    m.winner = 1
+    m.over_until = m.ticks + 61
+    out.clear()
+    put_world(mut out, m)
+    let over: [u8; 8] = [1, 1, 2, 1, 7, 0, 2, 0]
+    assert out.view_of()[at..at + 8] == over
+}
+
+test "any order of joining, leaving and removing leaves the rooms sound" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let random = std.rand.seeded(seed)
+        let s = Server.new("/web", seed.to_u32(), SECOND)
+        for n in 0..400u64 {
+            s.now += SECOND
+            let i = random.below(40)
+            if s.conns[i].stage == .Socket && s.conns[i].seat is .Some(_) {
+                let said = ["{\"kick\":${random.below(50)}}", "{\"kick\":${random.below(3)}}", "{\"team\":${random.below(2)}}", "{\"rules\":$ANY_RULES}"]
+                if random.below(4) == 0 { s.closed(i) } else { say(mut s, i, said[random.below(4)]) }
+            } else if s.conns[i].stage != .Unused {
+                s.closed(i)
+            } else {
+                let places = ["ffa", "teams", "new", s.rooms[2 + random.below(3)].code.clone()]
+                join_as(mut s, "x", ",\"id\":\"${random.below(60)}\",\"match\":\"${places[random.below(4)]}\"")
+            }
+            s.tick()
+            for c in 0..s.conns.len() { s.conns[c].outbox.clear() }
+            assert is_sound(s)
         }
     }
 }

@@ -1,5 +1,5 @@
 /// The native game server. `server [port] [--host [address]]` listens on 127.0.0.1, port 8080 unless told
-/// otherwise. `--host` alone listens on every address of this machine.
+/// otherwise. `--host` alone listens on every address of this machine. `--check` in front only looks at the rest.
 ///
 /// One thread does everything: it owns the matches, waits for the sockets until the next tick is due, and
 /// never blocks on one. A client that doesn't read only fills its own outbox.
@@ -60,15 +60,18 @@ fn find_web() -> str needs { std.sys.Host } fails { std.sys.IoError, std.NotFoun
 pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals, std.os.Libc } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
+    let only_checks = !args.is_empty() && args[0] == "--check"
+    if only_checks { args = args.slice(1, args.len()) }
     let .Some(address) = parse_args(args) else {
         std.sys.Stdio.eprintln("usage: server [port] [--host [address]]")
         return 2
     }
+    if only_checks { return 0 }
     let web = try { find_web()? } catch { _ => {
         std.sys.Stdio.eprintln("can't find web/ beside the folder this program is in")
         return 1
     } }
-    try { serve(web, address)? } catch { e => {
+    try { serve(web, address, std.text.join(args, " "))? } catch { e => {
         let in_use = e.kind == .Other(std.os.EADDRINUSE)
         let taken = "port ${address.port()} is already in use: is the server running already?"
         std.sys.Stdio.eprintln(if in_use { taken } else { "$e" })
@@ -77,7 +80,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals, std.os.Libc } {
     0
 }
 
-fn serve(web: str, address: std.sys.SocketAddr)
+fn serve(web: str, address: std.sys.SocketAddr, args: str)
     needs { std.sys.Host, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions {})?
     let bound = std.sys.Net.local_port(listener) ?? address.port()
@@ -109,6 +112,8 @@ fn serve(web: str, address: std.sys.SocketAddr)
     let name = if ip == "0.0.0.0" || ip == "127.0.0.1" { "localhost" } else { ip }
     log("blood-fps on http://$name:$bound$everywhere")
     if is_first {
+        // What `bfps restart` starts the next one with.
+        std.sys.Fs.write_atomic("$build/server.args", "$args\n") ?? ()
         // Last, as `bfps up` waits for it.
         std.sys.Fs.write_atomic("$build/server.pid", "${std.sys.Process.pid()}\n") ?? ()
     }

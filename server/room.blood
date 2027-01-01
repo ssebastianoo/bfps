@@ -68,6 +68,7 @@ pub fn Room.new(seed: u32, rules: blood_fps.Rules) -> Room {
     }
 }
 
+/// Of people: with only bots left, a private match is empty.
 pub fn Room.player_count(r: Room) -> u64 {
     let count: u64 = 0
     for p in r.players {
@@ -78,7 +79,7 @@ pub fn Room.player_count(r: Room) -> u64 {
 
 fn Room.is_taken(r: Room, name: str) -> bool {
     for p in r.players {
-        if p.conn is .Some(_) && p.name.lower() == name.lower() { return true }
+        if p.is_here() && p.name.lower() == name.lower() { return true }
     }
     false
 }
@@ -127,7 +128,7 @@ fn Room.would_tip(r: Room, slot: u64, team: i32) -> bool {
     let there: u64 = 1
     let others: u64 = 0
     for i in 0..r.players.len() {
-        if i != slot && r.players[i].conn is .Some(_) {
+        if i != slot && r.players[i].is_here() {
             if r.game.teams[i] == team { there += 1 } else { others += 1 }
         }
     }
@@ -153,7 +154,7 @@ fn Room.describe(r: Room, place: u64) -> str {
     out.push_str("\"snipers\":${rules.snipers}}},\"roster\":[")
     let is_first = true
     for slot in 0..r.players.len() {
-        if r.players[slot].conn is .None { continue }
+        if !r.players[slot].is_here() { continue }
         out.push_str(if is_first { "[$slot," } else { ",[$slot," })
         is_first = false
         std.json.push_str(mut out, r.players[slot].name)

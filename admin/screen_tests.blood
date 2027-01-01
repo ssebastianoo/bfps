@@ -1,0 +1,62 @@
+namespace admin
+
+const STATE: str = "{\"said\":\"\",\"rooms\":[{\"room\":0,\"name\":\"free-for-all\",\"teams\":false,\"scores\":[0,0],\"players\":[{\"slot\":0,\"name\":\"ana\",\"is_bot\":false,\"team\":-1,\"kills\":1,\"deaths\":2},{\"slot\":1,\"name\":\"日本\",\"is_bot\":false,\"team\":-1,\"kills\":5,\"deaths\":0},{\"slot\":2,\"name\":\"bot\",\"is_bot\":true,\"team\":-1,\"kills\":0,\"deaths\":0}]}],\"bans\":[{\"name\":\"bob\",\"minutes\":90}]}"
+
+fn shown(text: str) -> Screen {
+    let s = Screen.new()
+    s.take((try std.json.decode<Answer>(text)).ok())
+    s
+}
+
+fn type_in(mut s: Screen, text: str) -> str {
+    let sent = ""
+    for key in keys_of(text) {
+        sent.push(match s.press(key) {
+            .Nothing => "",
+            .Quit => "quit",
+            .Restart => "restart",
+            .Update => "update",
+            .Send { order } => std.json.encode(order),
+        })
+    }
+    sent
+}
+
+test "the best are on top, and the cursor stays with a player" {
+    let s = shown(STATE)
+    assert s.lines().len() == 5
+    assert type_in(mut s, "\u{1b}[B") == "" && s.line() == .Some(.Player { room: 0, slot: 1 })
+    s.take((try std.json.decode<Answer>(STATE.replace("\"kills\":1,", "\"kills\":9,"))).ok())
+    assert s.cursor == 2 && s.line() == .Some(.Player { room: 0, slot: 1 })
+    s.take(.None)
+    assert s.line() is .None && s.draw(24, 80).contains("not running")
+}
+
+test "keys give orders, and the big ones are asked about" {
+    let s = shown(STATE)
+    assert type_in(mut s, "b") == "" && s.question is .None
+    assert type_in(mut s, "u") == "" && s.said.contains("banned")
+    assert type_in(mut s, "jbn") == ""
+    let ban = type_in(mut s, "by")
+    assert ban.contains("\"ban\"") && ban.contains("\"slot\":1") && ban.contains("日本")
+    // A bot can't be banned.
+    assert type_in(mut s, "jjby") == ""
+    let unban = type_in(mut s, "ju")
+    assert unban.contains("\"unban\"") && unban.contains("bob")
+    assert type_in(mut s, "ka12\r").contains("\"count\":12")
+    assert type_in(mut s, "d\r").contains("\"count\":-1")
+    assert type_in(mut s, "a5\u{1b}") == "" && type_in(mut s, "a0\r") == ""
+    assert type_in(mut s, "ry") == "restart" && type_in(mut s, "py") == "update"
+    assert type_in(mut s, "rq") == "" && type_in(mut s, "q") == "quit" && type_in(mut s, "r\u{3}") == "quit"
+}
+
+test "any size of terminal is filled, and no more" {
+    let s = shown(STATE)
+    for cols in [1u64, 5, 20, 80, 200] {
+        assert std.text.str_width(fit("日本語 and more", cols)) == cols
+        for rows in [1u64, 6, 7, 24] { assert !s.draw(rows, cols).is_empty() }
+    }
+    // The cursor is always in sight.
+    for i in 0..4u64 { type_in(mut s, "j") }
+    assert s.draw(7, 80).contains("bob")
+}

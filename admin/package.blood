@@ -1,0 +1,5 @@
+/// The screen of the `bfps` command: who plays on this machine's server, bans and bots.
+Package {
+    name: "admin"
+    entry: "admin.main"
+}

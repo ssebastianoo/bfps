@@ -1,0 +1,140 @@
+#!/bin/sh
+# Runs the server in the background and shows who plays. See `usage`.
+set -eu
+cd "$(dirname "$(readlink -f "$0")")"
+here=$(pwd)
+
+usage() {
+  cat <<'END'
+usage:
+  bfps                            shows who plays; bans, bots, restart and update are there too
+  bfps up [port] [--host [addr]]  builds and starts the server in the background
+  bfps stop                       stops it
+  bfps restart [args]             builds and restarts it, as it was started unless told otherwise
+  bfps reload                     the same
+  bfps update                     gets the newest version, and restarts the server if it runs
+END
+}
+
+# Prints the server's process id; fails if it doesn't run.
+running() {
+  [ -s build/server.pid ] || return 1
+  pid=$(cat build/server.pid)
+  # After a crash the number may belong to something else.
+  case "$(ps -o args= -p "$pid" 2>/dev/null)" in
+    *build/server*) echo "$pid" ;;
+    *) return 1 ;;
+  esac
+}
+
+start() {
+  [ ! -f build/server.log ] || mv -f build/server.log build/server.log.old
+  rm -f build/server.pid
+  # Out of reach of this terminal and its ctrl+c.
+  if command -v setsid >/dev/null; then
+    setsid "$here/build/server" "$@" </dev/null >build/server.log 2>&1 &
+  else
+    nohup "$here/build/server" "$@" </dev/null >build/server.log 2>&1 &
+  fi
+  child=$!
+  # It writes its id once it listens.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+    if running >/dev/null; then
+      cat build/server.log
+      return 0
+    fi
+    kill -0 "$child" 2>/dev/null || break
+    sleep 0.2
+  done
+  kill "$child" 2>/dev/null || :
+  cat build/server.log >&2
+  echo 'the server did not start' >&2
+  return 1
+}
+
+stop() {
+  pid=$(running) || return 0
+  kill "$pid"
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  echo "the server does not stop: its process is $pid" >&2
+  return 1
+}
+
+restart() {
+  # First, so that a build that fails ends no match.
+  ./build.sh
+  if [ $# -eq 0 ] && pid=$(running); then
+    # shellcheck disable=SC2046 # These are words: a port and an address.
+    set -- $(ps -o args= -p "$pid" | sed 's/^[^ ]*build\/server//')
+  fi
+  stop
+  start "$@"
+}
+
+update() {
+  before=$(git rev-parse HEAD)
+  git pull --ff-only
+  if [ "$before" = "$(git rev-parse HEAD)" ]; then
+    echo 'nothing new'
+  elif running >/dev/null; then
+    # The new script, not the rest of this one.
+    exec "$here/bfps" restart
+  else
+    ./build.sh
+  fi
+}
+
+screen() {
+  [ -x build/admin ] || ./build.sh
+  # If the program dies, the terminal still has to work.
+  saved=$(stty -g 2>/dev/null) || saved=
+  while :; do
+    status=0
+    build/admin || status=$?
+    [ -z "$saved" ] || stty "$saved"
+    case $status in
+      10) "$here/bfps" restart || echo 'the restart failed' >&2 ;;
+      11) "$here/bfps" update || echo 'the update failed' >&2 ;;
+      *) exit "$status" ;;
+    esac
+    printf 'press enter to go back '
+    read -r _ || exit 0
+  done
+}
+
+main() {
+  command=${1:-}
+  [ $# -eq 0 ] || shift
+  case $command in
+    '') screen ;;
+    up)
+      if pid=$(running); then
+        echo "already running, as process $pid: see bfps restart" >&2
+        exit 1
+      fi
+      ./build.sh
+      start "$@"
+      ;;
+    stop)
+      if running >/dev/null; then
+        stop
+        echo 'stopped'
+      else
+        echo 'the server is not running'
+      fi
+      ;;
+    restart | reload) restart "$@" ;;
+    update) update ;;
+    help | -h | --help) usage ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+# In one piece: an update may replace this file while it runs.
+main "$@"; exit

@@ -1,0 +1,355 @@
+/// What is on the screen and what the keys do. Nothing here touches the terminal or the server.
+namespace admin
+
+/// What goes to the server, as server/control.blood reads it.
+@derive(std.Json)
+pub struct Order {
+    order: str
+    room: Option<u64>
+    slot: Option<u64>
+    name: Option<str>
+    count: Option<i64>
+}
+
+fn Order.of(order: str) -> Order { Order { order: order.clone(), room: .None, slot: .None, name: .None, count: .None } }
+
+pub fn Order.list() -> Order { Order.of("list") }
+
+// And what comes back.
+
+@derive(std.Json)
+struct PlayerState {
+    slot: u64
+    name: str
+    is_bot: bool
+    /// 0 is blue, 1 is orange, -1 is none.
+    team: i64
+    kills: u64
+    deaths: u64
+}
+
+@derive(std.Json)
+struct RoomState {
+    room: u64
+    name: str
+    teams: bool
+    scores: Vec<u64>
+    players: Vec<PlayerState>
+}
+
+@derive(std.Json)
+struct BanState {
+    name: str
+    minutes: u64
+}
+
+@derive(std.Json)
+pub struct Answer {
+    said: str
+    rooms: Vec<RoomState>
+    bans: Vec<BanState>
+}
+
+@derive(Copy)
+pub enum Key { Up, Down, Enter, Back, Escape, Char { c: u8 } }
+
+/// What the program has to do after a key.
+pub enum Act {
+    Nothing
+    Quit
+    Restart
+    Update
+    Send { order: Order }
+}
+
+/// A line the cursor can be on.
+@derive(Copy, std.Eq)
+enum Line {
+    Room { room: u64 }
+    Player { room: u64, slot: u64 }
+    /// By its place in the list.
+    Ban { at: u64 }
+}
+
+/// What is being asked at the bottom.
+enum Question {
+    None
+    /// A yes does it.
+    Sure { text: str, act: Act }
+    /// How many bots to add, or to remove.
+    Bots { room: u64, name: str, adds: bool, typed: str }
+}
+
+pub struct Screen {
+    state: Option<Answer>
+    cursor: u64
+    question: Question
+    /// What came of the last order.
+    said: str
+}
+
+pub fn Screen.new() -> Screen { Screen { state: .None, cursor: 0, question: .None, said: "" } }
+
+const RESET: str = "\u{1b}[0m"
+const DIM: str = "\u{1b}[90m"
+const BOLD: str = "\u{1b}[1m"
+const RED: str = "\u{1b}[31m"
+const REVERSE: str = "\u{1b}[7m"
+const BLUE: str = "\u{1b}[34m"
+const ORANGE: str = "\u{1b}[33m"
+/// More digits than there can be bots.
+const MAX_DIGITS: u64 = 2
+
+/// The keys in what the terminal sent. An escape with nothing after it is the key itself.
+pub fn keys_of(typed: [u8]) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    let i: u64 = 0
+    while i < typed.len() {
+        let c = typed[i]
+        i += 1
+        if c == 27 && i + 1 < typed.len() && (typed[i] == '[' || typed[i] == 'O') {
+            i += 1
+            // Numbers in between belong to keys that do nothing here.
+            while i < typed.len() && (typed[i] < 64 || typed[i] > 126) { i += 1 }
+            if i < typed.len() {
+                if typed[i] == 'A' { keys.push(.Up) }
+                if typed[i] == 'B' { keys.push(.Down) }
+                i += 1
+            }
+        } else if c == 27 {
+            keys.push(.Escape)
+        } else if c == 13 || c == 10 {
+            keys.push(.Enter)
+        } else if c == 127 || c == 8 {
+            keys.push(.Back)
+        } else {
+            keys.push(.Char { c })
+        }
+    }
+    keys
+}
+
+fn Screen.lines(s: Screen) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    if s.state is .Some(state) {
+        for r in state.rooms {
+            lines.push(.Room { room: r.room })
+            for p in r.players { lines.push(.Player { room: r.room, slot: p.slot }) }
+        }
+        for at in 0..state.bans.len() { lines.push(.Ban { at }) }
+    }
+    lines
+}
+
+fn Screen.line(s: Screen) -> Option<Line> { s.lines().get_cloned(s.cursor) }
+
+/// Takes an answer of the server. The cursor stays with whom it was on, however the order changes.
+pub fn Screen.take(mut s: Screen, move answer: Option<Answer>) {
+    let was = s.line()
+    s.state = match move answer {
+        .Some(state) => {
+            if !state.said.is_empty() { s.said = state.said.clone() }
+            for r in mut state.rooms {
+                r.players.sort_by({ a, b => if a.kills != b.kills { b.kills.cmp(a.kills) } else { a.deaths.cmp(b.deaths) } })
+            }
+            .Some(move state)
+        },
+        .None => .None,
+    }
+    let lines = s.lines()
+    if was is .Some(line) && lines.find_index({ l => l == line }) is .Some(at) { s.cursor = at }
+    if s.cursor >= lines.len() { s.cursor = if lines.is_empty() { 0 } else { lines.len() - 1 } }
+}
+
+pub fn Screen.press(mut s: Screen, key: Key) -> Act {
+    if key is .Char { c } && c == 3 { return .Quit }
+    match std.mem.replace(mut s.question, .None) {
+        .None => s.browse(key),
+        .Sure { text, act } => if key is .Char { c } && (c == 'y' || c == 'Y') { act } else { .Nothing },
+        .Bots { room, name, adds, typed } => {
+            if key is .Escape { return .Nothing }
+            if key is .Enter {
+                let n = std.num.parse_i64(if typed.is_empty() { "1" } else { typed }) ?? 0
+                if n == 0 { return .Nothing }
+                return .Send { order: Order { room: .Some(room), count: .Some(if adds { n } else { -n }), ..Order.of("bots") } }
+            }
+            let now = typed.clone()
+            if key is .Back && !typed.is_empty() { now = typed[0..typed.len() - 1].clone() }
+            if key is .Char { c } && c >= '0' && c <= '9' && typed.len() < MAX_DIGITS { now.push_scalar(c.to_u32()) }
+            s.question = .Bots { room, name, adds, typed: now }
+            .Nothing
+        },
+    }
+}
+
+fn Screen.browse(mut s: Screen, key: Key) -> Act {
+    let lines = s.lines()
+    let c: u8 = match key {
+        .Up => 'k',
+        .Down => 'j',
+        .Char { c } => c,
+        _ => 0,
+    }
+    if c == 'q' { return .Quit }
+    if c == 'k' && s.cursor > 0 { s.cursor -= 1 }
+    if c == 'j' && s.cursor + 1 < lines.len() { s.cursor += 1 }
+    s.said = ""
+    if c == 'r' { s.question = .Sure { text: "restart the server? this ends every match and lifts all bans", act: .Restart } }
+    if c == 'p' { s.question = .Sure { text: "get the newest version and restart? this ends every match and lifts all bans", act: .Update } }
+    let .Some(line) = s.line() else { return .Nothing }
+    if c == 'u' && !(line is .Ban { .. }) {
+        let has_bans = if s.state is .Some(state) { !state.bans.is_empty() } else { false }
+        s.said = if has_bans { "go down to a name under \"banned\" first" } else { "nobody is banned" }
+    }
+    let .Some(state) = s.state else { return .Nothing }
+    match line {
+        .Ban { at } => if c == 'u' {
+            return .Send { order: Order { name: .Some(state.bans[at].name.clone()), ..Order.of("unban") } }
+        },
+        .Room { room } | .Player { room, .. } => if c == 'a' || c == 'd' {
+            for r in state.rooms {
+                if r.room == room { s.question = .Bots { room, name: r.name.clone(), adds: c == 'a', typed: "" } }
+            }
+        },
+    }
+    if c == 'b' && line is .Player { room, slot } {
+        for r in state.rooms {
+            for p in r.players {
+                if r.room != room || p.slot != slot { continue }
+                if p.is_bot {
+                    s.said = "${p.name} is a bot: d removes bots"
+                } else {
+                    let order = Order { room: .Some(room), slot: .Some(slot), name: .Some(p.name.clone()), ..Order.of("ban") }
+                    s.question = .Sure { text: "ban ${p.name} for a day?", act: .Send { order } }
+                }
+            }
+        }
+    }
+    .Nothing
+}
+
+// Drawing
+
+/// Fills or cuts `text` to `width` columns.
+fn fit(text: str, width: u64) -> str {
+    let out = ""
+    let used: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        let wide = std.text.str_width(text[at..next])
+        if used + wide > width { break }
+        out.push(text[at..next])
+        used += wide
+        at = next
+    }
+    while used < width {
+        out.push(" ")
+        used += 1
+    }
+    out
+}
+
+fn right(n: u64, width: u64) -> str {
+    let text = "$n"
+    while text.len() < width { text = " $text" }
+    text
+}
+
+fn count_of(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+fn lasts(minutes: u64) -> str { if minutes > 60 { "${(minutes + 59) / 60} h left" } else { "$minutes min left" } }
+
+/// The list: each row with its colour, and the place of its line for the cursor, if it has one.
+struct Row {
+    color: str
+    text: str
+    line: Option<u64>
+}
+
+fn Screen.list(s: Screen) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let .Some(state) = s.state else { return rows }
+    let n: u64 = 0
+    for r in state.rooms {
+        if n > 0 { rows.push(Row { color: "", text: "", line: .None }) }
+        let title = fit(r.name, 24)
+        let score = if r.teams { "blue ${r.scores[0]}, orange ${r.scores[1]}" } else if r.players.is_empty() { "nobody here" } else { "kills deaths" }
+        rows.push(Row { color: BOLD, text: " $title$score", line: .Some(n) })
+        n += 1
+        for p in r.players {
+            let team = if p.team == 0 { "  blue" } else if p.team == 1 { "  orange" } else { "" }
+            let bot = if p.is_bot { "  bot" } else { "" }
+            let color = if p.team == 0 { BLUE } else if p.team == 1 { ORANGE } else if p.is_bot { DIM } else { "" }
+            rows.push(Row { color: color.clone(), text: "   ${fit(p.name, 22)}${right(p.kills, 5)} ${right(p.deaths, 6)}$team$bot", line: .Some(n) })
+            n += 1
+        }
+    }
+    if !state.bans.is_empty() {
+        rows.push(Row { color: "", text: "", line: .None })
+        rows.push(Row { color: BOLD, text: " banned", line: .None })
+        for b in state.bans {
+            rows.push(Row { color: RED, text: "   ${fit(b.name, 22)}${lasts(b.minutes)}", line: .Some(n) })
+            n += 1
+        }
+    }
+    rows
+}
+
+fn Screen.head(s: Screen) -> str {
+    let .Some(state) = s.state else { return " the server is not running" }
+    let people: u64 = 0
+    let bots: u64 = 0
+    for r in state.rooms {
+        for p in r.players {
+            if p.is_bot { bots += 1 } else { people += 1 }
+        }
+    }
+    " ${count_of(people, "player")}, ${count_of(bots, "bot")}"
+}
+
+/// What can be done with the line under the cursor.
+fn Screen.help(s: Screen) -> str {
+    if s.state is .None { return " r start   p update   q quit" }
+    let own = match s.line() {
+        .Some(.Ban { .. }) => "u unban   ",
+        .Some(.Player { .. }) => "b ban   a add bots   d remove bots   ",
+        .Some(.Room { .. }) => "a add bots   d remove bots   ",
+        .None => "",
+    }
+    " ${own}r restart   p update   q quit"
+}
+
+/// The whole screen, as what to send to the terminal.
+pub fn Screen.draw(s: Screen, rows: u64, cols: u64) -> str {
+    let list = s.list()
+    // The head, an empty row, and the two at the bottom with one above them.
+    let room = if rows > 6 { rows - 5 } else { 1 }
+    let at: u64 = 0
+    for i in 0..list.len() {
+        if list[i].line == .Some(s.cursor) { at = i }
+    }
+    let first = if at >= room { at + 1 - room } else { 0 }
+    let out = "\u{1b}[H"
+    out.push("$RED$BOLD bfps $RESET${fit(s.head(), if cols > 6 { cols - 6 } else { 0 })}\u{1b}[K\r\n\u{1b}[K\r\n")
+    for i in 0..room {
+        if first + i < list.len() {
+            let row = list[first + i]
+            let marks = if row.line is .Some(_) && row.line == .Some(s.cursor) { REVERSE } else { "" }
+            out.push("${row.color}$marks${fit(row.text, cols)}$RESET")
+        } else {
+            out.push("\u{1b}[K")
+        }
+        out.push("\r\n")
+    }
+    let asked = match s.question {
+        .None => " ${s.said}",
+        .Sure { text, .. } => " $text y/n",
+        .Bots { name, adds, typed, .. } => {
+            let what = if adds { "add to" } else { "remove from" }
+            " how many bots to $what $name? ${if typed.is_empty() { "1" } else { typed }}   enter, esc"
+        },
+    }
+    out.push("\u{1b}[K\r\n${fit(asked, cols)}\r\n$DIM${fit(s.help(), cols)}$RESET")
+    out
+}

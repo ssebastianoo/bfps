@@ -17,6 +17,27 @@ blood test      # game and server tests
 
 already built? `build/server [port] [--host [address]]` runs the server alone.
 
+## in the background
+
+`bfps` builds the server, runs it in the background and shows who plays. to have it everywhere, link it into a folder of your `PATH`:
+
+```sh
+ln -s "$PWD/bfps" ~/.local/bin/bfps
+```
+
+| | |
+|---|---|
+| `bfps up [port]` | start it on this machine only |
+| `bfps up --host` | start it for everybody who can reach this machine |
+| `bfps` | players and scores, live |
+| `bfps stop` | stop it |
+| `bfps restart`, `bfps reload` | restart it with the same port and address |
+| `bfps update` | `git pull`, and a restart if something is new |
+
+in the live view, pick a line with the arrows: **b** bans a player for a day, **u** lifts a ban, **a** and **d** add and remove bots in that match, **r** restarts, **p** updates, **q** leaves the view and the server running. a restart ends every match, lifts all bans and starts without bots. the log is `build/server.log`.
+
+players whose address the server can't tell, such as those on this machine or behind `tailscale serve`, are banned by their browser tab: reloading does not help them, a new tab does.
+
 ## bring friends
 
 the server only listens on this machine. `--host` lets others in:
@@ -162,10 +183,14 @@ this needs https, or localhost.
 | `server/input.blood` | input queue and speed limit |
 | `server/watch.blood` | spotting aimbots and triggerbots |
 | `server/bans.blood` | keeping them out by address |
+| `server/bots.blood` | bots: how they look around, walk and aim |
+| `server/control.blood` | what the `bfps` command can ask of the server |
 | `server/snapshot.blood` | the binary snapshots |
 | `server/text.blood` | cleaning names and chat |
 | `server/files.blood` | files and the origin check |
 | `server/server_tests.blood` | tests |
+| `bfps` | the command that starts, stops and updates the server |
+| `admin/` | its live view |
 | `web/index.html`, `web/style.css` | page, menu and HUD layout |
 | `web/main.js` | loading, joining, input and frame loop |
 | `web/touch.js` | stick, buttons and looking around on touch screens |

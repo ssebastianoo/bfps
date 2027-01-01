@@ -1,0 +1,241 @@
+/// Players the server plays itself. They go by the same rules and the same `Match.input` as everybody else, and
+/// aim the way a hand does: they need a moment to notice somebody, turn at a limited speed, and are a little off.
+namespace server
+
+/// More than there are slots, so that a room rarely needs a number behind one.
+const BOT_NAMES: [str; 64] = [
+    "ash", "birch", "bolt", "bramble", "brick", "cedar", "chalk", "cinder",
+    "clover", "cobalt", "comet", "copper", "crow", "dagger", "dusk", "ember",
+    "falcon", "fern", "flint", "fog", "frost", "ghost", "gravel", "hawk",
+    "hazel", "iron", "ivy", "jackal", "juniper", "lynx", "maple", "marble",
+    "moss", "moth", "nettle", "night", "onyx", "orbit", "otter", "pebble",
+    "pepper", "pixel", "quartz", "raven", "reed", "rocket", "rook", "rust",
+    "sable", "salt", "shade", "slate", "smoke", "spark", "static", "storm",
+    "thorn", "tundra", "umber", "viper", "wasp", "willow", "wolf", "zephyr",
+]
+/// How often a bot looks around and decides, in ticks.
+const BOT_THINKS: u64 = 6
+const BOT_SIGHT: f32 = 60.0
+/// This close they notice you behind their back too.
+const BOT_HEARS: f32 = 8.0
+/// From seeing somebody to shooting: a third of a second.
+const BOT_REACTION: u64 = 20
+/// How far the aim is off at most, in radians.
+const BOT_ERROR_SIDE: f32 = 0.08
+const BOT_ERROR_UP: f32 = 0.05
+/// How much of the way to where it wants to look a bot turns per step, and how far at most.
+const BOT_TURN_PART: f32 = 0.2
+const BOT_TURN_MOST: f32 = 0.09
+/// It shoots when it looks this close to where it wants to.
+const BOT_FIRES: f32 = 0.05
+/// Farther away than this it comes closer, and otherwise it walks sideways.
+const BOT_CLOSE: f32 = 18.0
+/// Metres it wants to have free in front of it, and past which more makes no difference.
+const BOT_ROOM: f32 = 2.5
+const BOT_FAR: f32 = 25.0
+/// Bots stay this close to the middle, where everybody else is.
+const BOT_REACH: f32 = 65.0
+/// The train can be on the tracks while its front is between these. It is 58 m long.
+const TRAIN_NEAR: f32 = -115.0
+const TRAIN_GONE: f32 = 145.0
+const HALF_TURN: f32 = 3.1415927
+
+@derive(Copy)
+pub struct Bot {
+    random: u32
+    /// Where it walks when it sees nobody, and until which tick.
+    heading: f32
+    until: u64
+    /// Whom it sees, and from when on it may shoot at them.
+    target: Option<u64>
+    ready: u64
+    /// Where it wants to look.
+    yaw: f32
+    pitch: f32
+    /// The keys it holds until it thinks again.
+    keys: u32
+    /// Where it was when it thought last.
+    last_pos: math.Vec3
+}
+
+pub fn Bot.new(seed: u32) -> Bot {
+    Bot { random: seed, heading: 0.0, until: 0, target: .None, ready: 0, yaw: 0.0, pitch: 0.0, keys: 0, last_pos: math.Vec3.ZERO }
+}
+
+/// The turn from one yaw to another, the short way; positive is left.
+fn turn_to(from: f32, to: f32) -> f32 {
+    let y = blood_fps.wrap_yaw(to - from)
+    if y > HALF_TURN { y - TAU } else { y }
+}
+
+fn yaw_to(d: math.Vec3) -> f32 { blood_fps.wrap_yaw(std.f32.atan2(-d.x, -d.z)) }
+
+/// How far a bot could walk this way, or 0 for a way it must not take.
+fn room_ahead(pos: math.Vec3, yaw: f32, is_train_near: bool) -> f32 {
+    let dir = blood_fps.look_dir(yaw, 0.0)
+    if pos.add(dir.scale(BOT_ROOM)).length() > BOT_REACH && dir.dot(pos) > 0.0 { return 0.0 }
+    if is_train_near && !blood_fps.is_on_track(pos) {
+        // Twice, as one step could reach over the track.
+        for metres in [1.5f32, 4.0] {
+            if blood_fps.is_on_track(pos.add(dir.scale(metres))) { return 0.0 }
+        }
+    }
+    // Above what can be walked up, and below what has to be crouched under.
+    let knee = pos.add(math.Vec3.new(0.0, blood_fps.STEP_HEIGHT + 0.1, 0.0))
+    if blood_fps.ray_world(knee, dir, BOT_FAR) is .Some(hit) { hit.distance } else { BOT_FAR }
+}
+
+/// The shortest way off the track a bot stands on.
+fn off_track(pos: math.Vec3) -> f32 {
+    let z = pos.z - blood_fps.TRACK_Z
+    let x = pos.x - blood_fps.TRACK_X
+    if z.abs() < blood_fps.TRACK_CLEAR {
+        yaw_to(math.Vec3.new(0.0, 0.0, if z < 0.0 { -1.0 } else { 1.0 }))
+    } else {
+        yaw_to(math.Vec3.new(if x < 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0))
+    }
+}
+
+/// The nearest enemy the bot in `slot` can see.
+fn Room.find_target(r: Room, slot: u64) -> Option<u64> {
+    let me = r.game.players[slot]
+    let team = r.game.teams[slot]
+    let ahead = blood_fps.look_dir(me.yaw, 0.0)
+    let train = r.game.train_ago(0.0)
+    let best: Option<u64> = .None
+    let nearest = BOT_SIGHT
+    for i in 0..blood_fps.MAX_PLAYERS {
+        let p = r.game.players[i]
+        if i == slot || !p.is_alive() || team != blood_fps.NO_TEAM && r.game.teams[i] == team { continue }
+        let to = p.pos.sub(me.pos)
+        let distance = to.length()
+        if distance >= nearest || distance > BOT_HEARS && to.dot(ahead) < 0.0 { continue }
+        if !blood_fps.is_clear(me.eye(), p.pos.add(math.Vec3.Y), train) { continue }
+        best = .Some(i)
+        nearest = distance
+    }
+    best
+}
+
+/// Looks around and decides what to do until the next time.
+fn Room.think(mut r: Room, slot: u64, mut bot: Bot) {
+    let now = r.game.ticks
+    let me = r.game.players[slot]
+    let (_, front) = blood_fps.along_track(r.game.train_ago(0.0))
+    let is_train_near = front > TRAIN_NEAR && front < TRAIN_GONE
+    let is_stuck = bot.keys & blood_fps.KEY_FORWARD != 0 && me.pos.distance(bot.last_pos) < 0.1
+    bot.last_pos = me.pos
+    bot.keys = 0
+
+    let target = r.find_target(slot)
+    if target is .Some(_) && target != bot.target { bot.ready = now + BOT_REACTION }
+    bot.target = target
+
+    if is_train_near && blood_fps.is_on_track(me.pos) && !me.is_aboard() {
+        bot.target = .None
+        bot.heading = off_track(me.pos)
+        bot.until = now + BOT_THINKS
+        bot.keys = blood_fps.KEY_FORWARD | blood_fps.KEY_SPRINT | (if is_stuck { blood_fps.KEY_JUMP } else { 0 })
+    } else if bot.target is .Some(i) {
+        // At the chest: what the aim is off by makes it head, body and misses.
+        let to = r.game.players[i].pos.add(math.Vec3.new(0.0, 1.2, 0.0)).sub(me.eye())
+        let flat = std.f32.sqrt(to.x * to.x + to.z * to.z)
+        let yaw = yaw_to(to)
+        bot.yaw = yaw + blood_fps.between(mut bot.random, -BOT_ERROR_SIDE, BOT_ERROR_SIDE)
+        bot.pitch = std.f32.atan2(to.y, flat) + blood_fps.between(mut bot.random, -BOT_ERROR_UP, BOT_ERROR_UP)
+        // Half a second to either side.
+        let goes_left = (now / 30 + slot) % 2 == 0
+        let quarter = HALF_TURN / 2.0
+        let way = if flat > BOT_CLOSE { yaw } else if goes_left { yaw + quarter } else { yaw - quarter }
+        if room_ahead(me.pos, way, is_train_near) > 1.0 {
+            bot.keys = if flat > BOT_CLOSE { blood_fps.KEY_FORWARD } else if goes_left { blood_fps.KEY_LEFT } else { blood_fps.KEY_RIGHT }
+        }
+    } else {
+        if now >= bot.until || is_stuck || room_ahead(me.pos, bot.heading, is_train_near) < BOT_ROOM {
+            let best: f32 = -1.0
+            for n in 0..8u64 {
+                let yaw = blood_fps.between(mut bot.random, 0.0, TAU)
+                let room = room_ahead(me.pos, yaw, is_train_near)
+                if room > best {
+                    best = room
+                    bot.heading = yaw
+                }
+            }
+            bot.until = now + blood_fps.between(mut bot.random, 120.0, 360.0).to_u64()
+        }
+        // Only where there is a way, or it would wait on the track's edge by walking onto it.
+        if room_ahead(me.pos, bot.heading, is_train_near) > 0.0 { bot.keys = blood_fps.KEY_FORWARD }
+        if is_stuck { bot.keys |= blood_fps.KEY_JUMP }
+        if me.ammo < me.magazine() / 2.0 { bot.keys |= blood_fps.KEY_RELOAD }
+    }
+    if bot.target is .None {
+        bot.yaw = bot.heading
+        bot.pitch = 0.0
+    }
+}
+
+/// Runs the step of the bot in `slot` for this tick.
+fn Room.play_bot(mut r: Room, slot: u64, mut bot: Bot) {
+    let me = r.game.players[slot]
+    if !me.is_alive() {
+        bot.target = .None
+        return
+    }
+    if (r.game.ticks + slot) % BOT_THINKS == 0 { r.think(slot, mut bot) }
+    let side = turn_to(me.yaw, bot.yaw)
+    let up = bot.pitch - me.pitch
+    let most = BOT_TURN_MOST
+    let yaw = me.yaw + std.f32.clamp(side * BOT_TURN_PART, -most, most)
+    let pitch = me.pitch + std.f32.clamp(up * BOT_TURN_PART, -most, most)
+    let keys = bot.keys
+    if bot.target is .Some(_) && r.game.ticks >= bot.ready && side.abs() < BOT_FIRES && up.abs() < BOT_FIRES {
+        keys |= blood_fps.KEY_FIRE
+    }
+    let _ = r.game.input(slot, keys, yaw, pitch, r.game.ticks.to_f64())
+}
+
+/// A random name that nobody in the room has.
+fn Room.bot_name(r: Room, mut random: u32) -> str {
+    let free: Vec<str> = []
+    for name in BOT_NAMES {
+        if !r.is_taken(name) { free.push(name.clone()) }
+    }
+    // People can have taken them all.
+    if free.is_empty() { return r.unique_name(BOT_NAMES[0]) }
+    let pick = blood_fps.between(mut random, 0.0, free.len().to_f32()).to_u64()
+    free[std.num.min(pick, free.len() - 1)].clone()
+}
+
+/// Adds a bot to the room; false if it is full.
+fn Server.add_bot(mut s: Server, k: u64) -> bool {
+    let .Some(slot) = s.rooms[k].players.find_index({ p => !p.is_here() }) else { return false }
+    s.made_bots += 1
+    let bot = Bot.new(s.seed.wrapping_add(s.made_bots.wrapping_mul(7919)))
+    let name = s.rooms[k].bot_name(mut bot.random)
+    s.rooms[k].players[slot] = Player { name, bot: .Some(bot), ..Player.nobody() }
+    s.rooms[k].game.join(slot)
+    s.rooms[k].has_moved = true
+    true
+}
+
+/// Everybody is told at the next tick.
+fn Server.remove_bot(mut s: Server, k: u64, slot: u64) {
+    if s.rooms[k].players[slot].bot is .None { return }
+    s.rooms[k].players[slot] = Player.nobody()
+    s.rooms[k].game.leave(slot)
+    s.rooms[k].has_moved = true
+}
+
+/// The slot of a bot that can go: of the bigger team, so that the teams stay even.
+fn Room.spare_bot(r: Room) -> Option<u64> {
+    let sizes: [u64; 2] = [0; 2]
+    for team in r.game.teams {
+        if team != blood_fps.NO_TEAM { sizes[team.to_u64()] += 1 }
+    }
+    let bigger: i32 = if sizes[1] > sizes[0] { 1 } else { 0 }
+    let found: Option<u64> = .None
+    for slot in 0..r.players.len() {
+        if r.players[slot].bot is .Some(_) && (found is .None || r.game.teams[slot] == bigger) { found = .Some(slot) }
+    }
+    found
+}

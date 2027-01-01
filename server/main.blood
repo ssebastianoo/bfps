@@ -1,5 +1,5 @@
 /// The native game server. `server [port] [--host [address]]` listens on 127.0.0.1, port 8080 unless told
-/// otherwise. `--host` alone listens on every address of this machine.
+/// otherwise. `--host` alone listens on every address of this machine. `--check` in front only looks at the rest.
 ///
 /// One thread does everything: it owns the matches, waits for the sockets until the next tick is due, and
 /// never blocks on one. A client that doesn't read only fills its own outbox.
@@ -9,12 +9,15 @@ const TICK: u64 = 16666667
 /// Behind by more than this (the machine slept), the matches go on from now instead of catching up.
 const MAX_BEHIND: u64 = 15 * TICK
 const LISTENER: u64 = 0xffffffff
+const CONTROL: u64 = 0xfffffffe
 const READ_BYTES: u64 = 16384
 
 /// The sockets of `Server.conns`, by the same index.
 struct Net {
     poll: std.sys.Poller
     listener: i32
+    /// Where the `bfps` command connects; -1 if there is none.
+    control: i32
     /// -1 for an unused connection.
     fds: Vec<i32>
     /// What each one is watched for.
@@ -57,15 +60,18 @@ fn find_web() -> str needs { std.sys.Host } fails { std.sys.IoError, std.NotFoun
 pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals, std.os.Libc } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(arg) { args.push(arg) }
+    let only_checks = !args.is_empty() && args[0] == "--check"
+    if only_checks { args = args.slice(1, args.len()) }
     let .Some(address) = parse_args(args) else {
         std.sys.Stdio.eprintln("usage: server [port] [--host [address]]")
         return 2
     }
+    if only_checks { return 0 }
     let web = try { find_web()? } catch { _ => {
         std.sys.Stdio.eprintln("can't find web/ beside the folder this program is in")
         return 1
     } }
-    try { serve(web, address)? } catch { e => {
+    try { serve(web, address, std.text.join(args, " "))? } catch { e => {
         let in_use = e.kind == .Other(std.os.EADDRINUSE)
         let taken = "port ${address.port()} is already in use: is the server running already?"
         std.sys.Stdio.eprintln(if in_use { taken } else { "$e" })
@@ -74,7 +80,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.Signals, std.os.Libc } {
     0
 }
 
-fn serve(web: str, address: std.sys.SocketAddr)
+fn serve(web: str, address: std.sys.SocketAddr, args: str)
     needs { std.sys.Host, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(address, std.sys.ListenOptions {})?
     let bound = std.sys.Net.local_port(listener) ?? address.port()
@@ -86,18 +92,61 @@ fn serve(web: str, address: std.sys.SocketAddr)
     let net = Net {
         poll: std.sys.Poll.open()?
         listener: raw
+        control: -1
         fds: [-1 for i in 0..s.conns.len()]
         interests: [std.sys.Interest.empty() for i in 0..s.conns.len()]
     }
     std.sys.Poll.register(mut net.poll, raw, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let build = std.sys.Fs.resolve("$web/../build")?
     let signals = std.sys.Signals.open([.Int, .Term])?
+    // Another server of this folder keeps the bfps command for itself.
+    let is_first = !is_answering("$build/control.sock")
+    if is_first {
+        try { net.open_control("$build/control.sock")? } catch { e => log("bfps can't show who plays: $e") }
+    } else {
+        log("the bfps command stays with the other server of this folder")
+    }
+    defer if is_first { net.close_control(build) }
     let ip = address.ip().text()
     let everywhere = if ip == "0.0.0.0" { ", and on every address of this machine" } else { "" }
     let name = if ip == "0.0.0.0" || ip == "127.0.0.1" { "localhost" } else { ip }
     log("blood-fps on http://$name:$bound$everywhere")
+    if is_first {
+        // What `bfps restart` starts the next one with.
+        std.sys.Fs.write_atomic("$build/server.args", "$args\n") ?? ()
+        // Last, as `bfps up` waits for it.
+        std.sys.Fs.write_atomic("$build/server.pid", "${std.sys.Process.pid()}\n") ?? ()
+    }
     let result = try run(mut s, mut net, signals)
     std.sys.Signals.close(move signals) ?? ()
     result?
+}
+
+/// Whether a server listens at this socket.
+fn is_answering(path: str) -> bool needs { std.sys.Host } {
+    try {
+        let other = std.sys.Unix.connect(path)?
+        std.sys.Net.close_quiet(move other)
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Listens for the `bfps` command.
+fn Net.open_control(mut net: Net, path: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    // Left by one that was killed.
+    std.sys.Fs.remove(path) ?? ()
+    let listener = std.sys.Unix.listen_with_mode(path, 8, 0o600)?
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    net.control = std.os.into_raw(move listener)
+    std.sys.Poll.register(mut net.poll, net.control, std.sys.Token { raw: CONTROL }, std.sys.Interest.of(.Readable))?
+}
+
+fn Net.close_control(mut net: Net, build: str) needs { std.sys.Host } {
+    if net.control >= 0 {
+        close(net.control)
+        std.sys.Fs.remove("$build/control.sock") ?? ()
+    }
+    std.sys.Fs.remove("$build/server.pid") ?? ()
 }
 
 /// Runs the matches until a signal ends it.
@@ -138,16 +187,18 @@ fn Net.exchange(mut net: Net, mut s: Server, timeout: u64)
     for event in ready {
         let i = event.token.raw
         if i == LISTENER {
-            net.accept(mut s)
+            net.accept(mut s, net.listener)
+        } else if i == CONTROL {
+            net.accept(mut s, net.control)
         } else if net.fds[i] >= 0 && (event.readable || event.hangup || event.error) {
             net.read(mut s, i)
         }
     }
 }
 
-fn Net.accept(mut net: Net, mut s: Server) needs { std.sys.Host, std.os.Libc } {
+fn Net.accept(mut net: Net, mut s: Server, raw: i32) needs { std.sys.Host, std.os.Libc } {
     loop {
-        let listener = std.os.from_raw(net.listener)
+        let listener = std.os.from_raw(raw)
         let accepted: Option<i32> = try { .Some(std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?)) } catch {
             std.sys.IoError { .. } => .None,
         }
@@ -157,8 +208,12 @@ fn Net.accept(mut net: Net, mut s: Server) needs { std.sys.Host, std.os.Libc } {
         if net.fds[i] >= 0 { net.hang_up(mut s, i) }
         net.fds[i] = fd
         net.interests[i] = std.sys.Interest.of(.Readable)
-        s.open(i)
-        s.conns[i].peer = peer_of(fd)
+        if raw == net.control {
+            s.open_control(i)
+        } else {
+            s.open(i)
+            s.conns[i].peer = peer_of(fd)
+        }
         try { std.sys.Poll.register(mut net.poll, fd, std.sys.Token { raw: i }, net.interests[i])? } catch {
             std.sys.IoError { .. } => net.hang_up(mut s, i),
         }

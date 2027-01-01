@@ -28,6 +28,8 @@ pub enum Stage {
     Unused
     Http
     Socket
+    /// From the `bfps` command on this machine: see control.blood.
+    Control
     /// Only the outbox still goes out; what arrives is thrown away.
     Closing
 }

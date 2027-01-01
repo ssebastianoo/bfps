@@ -26,7 +26,7 @@ const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 
 /// Doesn't say what gave them away; the log does.
 const CHEATING: str = "removed: your aim looked automated"
-const BANNED: str = "you were removed for cheating: come back tomorrow"
+const BANNED: str = "you are banned: come back tomorrow"
 
 const REMOVED: str = "the host removed you"
 
@@ -54,8 +54,9 @@ fn Allowance.take(mut a: Allowance, tick: u64) -> bool {
 
 /// A slot of a match.
 pub struct Player {
-    /// `None` while nobody plays here.
+    /// `None` while nobody plays here, and for a bot.
     pub conn: Option<u64>
+    pub bot: Option<Bot>
     pub name: str
     /// Made up by the page; "" if it sent none.
     id: str
@@ -69,10 +70,13 @@ pub struct Player {
 
 fn Player.nobody() -> Player {
     Player {
-        conn: .None, name: "", id: "", input: Input.new(), watch: Watch.new(), number: 0
+        conn: .None, bot: .None, name: "", id: "", input: Input.new(), watch: Watch.new(), number: 0
         chats: Allowance.new(CHAT_BURST, CHATS_PER_SECOND), orders: Allowance.new(ORDER_BURST, ORDERS_PER_SECOND)
     }
 }
+
+/// Whether the slot is taken, by a person or a bot.
+pub fn Player.is_here(p: Player) -> bool { p.conn is .Some(_) || p.bot is .Some(_) }
 
 pub struct Server {
     /// The folder with the page.
@@ -88,6 +92,7 @@ pub struct Server {
     seed: u32
     /// How many private matches were ever made.
     made: u32
+    made_bots: u32
     /// Oldest first.
     pub bans: std.VecDeque<Ban>
 }
@@ -103,6 +108,7 @@ pub fn Server.new(web: str, seed: u32, now: u64) -> Server {
         ticks: 0
         seed: seed.wrapping_add(rules.len().to_u32())
         made: 0
+        made_bots: 0
         bans: std.VecDeque.new()
     }
 }
@@ -171,7 +177,7 @@ fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio, std.sy
         return
     }
     let ip = s.conns[i].visitor
-    if ip is .Some(address) && s.is_banned(address) {
+    if s.is_kept_out(ip, wanted.id ?? "") {
         s.refuse(i, BANNED)
         return
     }
@@ -213,7 +219,9 @@ fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio, std.sy
         s.refuse(i, REMOVED)
         return
     }
-    let .Some(slot) = s.rooms[k].players.find_index({ p => p.conn is .None }) else {
+    // People go before bots.
+    if s.rooms[k].players.find_index({ p => !p.is_here() }) is .None && s.rooms[k].spare_bot() is .Some(bot) { s.remove_bot(k, bot) }
+    let .Some(slot) = s.rooms[k].players.find_index({ p => !p.is_here() }) else {
         s.refuse(i, "server full")
         return
     }
@@ -305,6 +313,7 @@ fn Server.change_team(mut s: Server, seat: Seat, team: i32) {
 
 /// The host wants this player gone, and not back.
 fn Server.remove(mut s: Server, k: u64, slot: u64) needs { std.sys.Stdio } {
+    s.remove_bot(k, slot)
     let .Some(i) = s.rooms[k].players[slot].conn else { return }
     let ip = s.conns[i].visitor
     // Friends in one home have the same address: then it says nothing about who this was.
@@ -344,6 +353,11 @@ pub fn Server.tick(mut s: Server) needs { std.sys.Stdio } {
 fn Server.tick_room(mut s: Server, k: u64) needs { std.sys.Stdio } {
     let new_second = s.rooms[k].game.ticks % TICKS_PER_SECOND == 0
     for slot in 0..s.rooms[k].players.len() {
+        if s.rooms[k].players[slot].bot is .Some(was) {
+            let bot = was
+            s.rooms[k].play_bot(slot, mut bot)
+            s.rooms[k].players[slot].bot = .Some(bot)
+        }
         if s.rooms[k].players[slot].conn is .None { continue }
         s.rooms[k].play(slot, new_second)
         if s.rooms[k].players[slot].watch.verdict() is .Some(why) {
@@ -426,6 +440,7 @@ pub fn Server.is_over(mut s: Server, i: u64) -> bool {
 
 /// Handles what is in the inbox: of HTTP one request at a time, once the last answer is out.
 pub fn Server.received(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    if s.conns[i].stage == .Control { s.control(i) }
     if s.conns[i].stage == .Http && s.conns[i].outbox.is_empty() {
         let date = s.dates.header(std.sys.Clock.wall())
         if s.conns[i].next_request(s.now, date) is .Some(request) { s.answer(i, request, date) }

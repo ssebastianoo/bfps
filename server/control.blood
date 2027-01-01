@@ -1,0 +1,157 @@
+/// What the `bfps` command can ask of the running server, over a Unix socket that only the user who runs the
+/// server can open. It is never served over TCP: behind a proxy everybody comes from this machine.
+///
+/// One line of JSON in, one line of JSON out, and the connection ends. admin/main.blood is the other side.
+namespace server
+
+/// Bytes.
+const MAX_ASKED: u64 = 1024
+
+@derive(std.Json)
+struct Asked {
+    /// "list", "ban", "unban" or "bots".
+    order: str
+    room: Option<u64>
+    slot: Option<u64>
+    /// Whom to ban or unban. To ban, it has to be who is in the slot: they may have left meanwhile.
+    name: Option<str>
+    /// How many bots to add, or below 0 to remove.
+    count: Option<i64>
+}
+
+@derive(std.Json)
+struct PlayerState {
+    slot: u64
+    name: str
+    is_bot: bool
+    team: i64
+    kills: u64
+    deaths: u64
+}
+
+@derive(std.Json)
+struct RoomState {
+    room: u64
+    /// Never has the code.
+    name: str
+    teams: bool
+    scores: Vec<u64>
+    players: Vec<PlayerState>
+}
+
+@derive(std.Json)
+struct BanState {
+    name: str
+    minutes: u64
+}
+
+@derive(std.Json)
+struct Answer {
+    /// What came of the order, for whoever gave it.
+    said: str
+    rooms: Vec<RoomState>
+    bans: Vec<BanState>
+}
+
+pub fn Server.open_control(mut s: Server, i: u64) { s.conns[i] = Conn { stage: .Control, ..Conn.open(s.now) } }
+
+/// Answers once there is a whole line in the inbox.
+fn Server.control(mut s: Server, i: u64) needs { std.sys.Stdio } {
+    let text = s.conns[i].inbox.to_str() ?? ""
+    if !text.contains("\n") && text.len() < MAX_ASKED { return }
+    s.conns[i].inbox.clear()
+    let said = match try std.json.decode<Asked>(text.trim()) {
+        .Ok(asked) => s.obey(asked),
+        .Err(_) => "the server does not understand that",
+    }
+    let answer = s.state(said)
+    s.conns[i].outbox.push_str("${std.json.encode(answer)}\n")
+    s.conns[i].finish(s.now)
+}
+
+/// Does what is asked and returns what to say about it.
+fn Server.obey(mut s: Server, asked: Asked) -> str needs { std.sys.Stdio } {
+    let name = asked.name ?? ""
+    let k = asked.room ?? 0
+    if k >= s.rooms.len() { return "no such match" }
+    if asked.order == "list" { return "" }
+    if asked.order == "unban" {
+        let said = if s.unban(name) > 0 { "$name is not banned any more" } else { "nobody called $name is banned" }
+        log(said)
+        return said
+    }
+    if asked.order == "ban" {
+        let slot = asked.slot ?? blood_fps.MAX_PLAYERS
+        if slot >= blood_fps.MAX_PLAYERS || s.rooms[k].players[slot].name != name { return "$name is not there any more" }
+        return s.ban_player(k, slot)
+    }
+    if asked.order == "bots" { return s.change_bots(k, asked.count ?? 0) }
+    "the server does not understand that"
+}
+
+fn Server.ban_player(mut s: Server, k: u64, slot: u64) -> str needs { std.sys.Stdio } {
+    let name = s.rooms[k].players[slot].name.clone()
+    let .Some(i) = s.rooms[k].players[slot].conn else { return "$name is a bot" }
+    let said = "$name is removed, but can come back: the server can't tell their address"
+    if s.conns[i].visitor is .Some(ip) {
+        s.ban(ip, name)
+        said = "$name is banned for a day"
+    } else if !s.rooms[k].players[slot].id.is_empty() {
+        let id = s.rooms[k].players[slot].id.clone()
+        s.ban_tab(id, name)
+        said = "$name is banned, but only in that browser tab: no address known"
+    }
+    log(said)
+    s.kick(k, slot, BANNED)
+    said
+}
+
+fn Server.change_bots(mut s: Server, k: u64, count: i64) -> str needs { std.sys.Stdio } {
+    let most = blood_fps.MAX_PLAYERS.to_i64()
+    let wanted = std.num.clamp(count, -most, most)
+    // Nobody would ever get it back.
+    if s.rooms[k].code.is_empty() && k >= PUBLIC_ROOMS { return "no such match" }
+    let done: u64 = 0
+    for n in 0..wanted.abs().to_u64() {
+        if wanted > 0 {
+            if !s.add_bot(k) { break }
+        } else {
+            let .Some(slot) = s.rooms[k].spare_bot() else { break }
+            s.remove_bot(k, slot)
+        }
+        done += 1
+    }
+    let bots = if done == 1 { "bot" } else { "bots" }
+    let said = if wanted > 0 { "added $done $bots to ${room_name(k)}" } else { "removed $done $bots from ${room_name(k)}" }
+    log(said)
+    said
+}
+
+fn Server.state(s: Server, said: str) -> Answer {
+    let rooms: Vec<RoomState> = []
+    for k in 0..s.rooms.len() {
+        if k >= PUBLIC_ROOMS && s.rooms[k].player_count() == 0 { continue }
+        let players: Vec<PlayerState> = []
+        for slot in 0..blood_fps.MAX_PLAYERS {
+            if !s.rooms[k].players[slot].is_here() { continue }
+            let p = s.rooms[k].game.players[slot]
+            players.push(PlayerState {
+                slot
+                name: s.rooms[k].players[slot].name.clone()
+                is_bot: s.rooms[k].players[slot].bot is .Some(_)
+                team: s.rooms[k].game.teams[slot].to_i64()
+                kills: p.kills.to_u64()
+                deaths: p.deaths.to_u64()
+            })
+        }
+        let scores: Vec<u64> = [s.rooms[k].game.scores[0].to_u64(), s.rooms[k].game.scores[1].to_u64()]
+        rooms.push(RoomState { room: k, name: room_name(k), teams: s.rooms[k].game.rules.teams, scores, players })
+    }
+    let bans: Vec<BanState> = []
+    for i in 0..s.bans.len() {
+        if s.bans.get(i) is .Some(ban) && ban.until > s.now {
+            bans.push(BanState { name: ban.name.clone(), minutes: (ban.until - s.now) / (60 * SECOND) + 1 })
+        }
+    }
+    Answer { said: said.clone(), rooms, bans }
+}

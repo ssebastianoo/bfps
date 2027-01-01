@@ -5,10 +5,11 @@ A multiplayer browser shooter. The game and its server are written in [Blood](ht
 ## Commands
 
 ```sh
-./build.sh      # web/game.wasm and build/server
+./build.sh      # web/game.wasm, build/server and build/admin
 ./serve.sh      # builds, then runs the server on 127.0.0.1:8080 (or the port given); --host opens it to others
+./bfps          # runs the server in the background, and its live view: see README.md
 blood check
-blood test      # game and server
+blood test      # game, server and live view
 blood lint
 ```
 
@@ -22,7 +23,9 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 - **Movement must be bit-identical in both builds.** Prediction and server share `Player.step`; keep a single code path, with a fixed step of 1/60 s. After changing it, compare the two builds.
 - Shots are checked against where the others were on the shooter's screen: the server keeps a short history and rewinds. Anything that changes the body's size or place has to be in that history.
 - `server/watch.blood` judges aim from what the server saw itself, and removes players. It must never take a good player for a bot: when unsure, count nothing. After changing it or the input timing, play it against real aim, not only the tests.
-- `server/bans.blood` bans by address. Never ban an address that may be a proxy: that would be everybody.
+- `server/bans.blood` bans by address, and for the `bfps` command by the page's id where the address is unknown. Never ban an address that may be a proxy: that would be everybody.
+- `bfps` is a script that starts, stops, updates and builds; `admin/` is its live view, which asks the server over the Unix socket `build/control.sock`. Orders never come over TCP: behind a proxy everybody seems to be on this machine.
+- `server/bots.blood` plays bots through `Match.input` like anybody. A bot has no connection: `Player.is_here` is whether a slot is taken, `conn` whether a person plays there. Only people keep a private match alive or host it, and a bot makes room when somebody joins a full match.
 - One server thread owns all matches and all sockets. Nothing in it may block, and a slow client may only fill its own outbox.
 
 ## Matches
@@ -41,6 +44,7 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 - **Player record** (22 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
 - **Wire format:** described at the top of `web/net.js`; written in `server/snapshot.blood` and read in `server/input.blood`. Of the match itself a snapshot has 8 bytes, between the train's `Rush` and the events: whether it is over, the winner, both teams' scores and the seconds left. Who is in which team, the rules and the host come in the roster message, which has to go out whenever one of them changes.
 - **Rules of a match:** `src/rules.blood` with its limits, the JSON in `server/server.blood`, `web/net.js`, and the form and texts in `web/match.js` and `web/index.html`.
+- **Orders of the `bfps` command:** `server/control.blood` and `admin/screen.blood`.
 - **Teams:** 0 is blue, 1 is orange, -1 is none, everywhere. Names and colours are `TEAMS` in `web/net.js`. `web/render.js` has tints of its own for the figures, which have to go with them.
 - **The train's tracks and cars:** `src/train.blood`, and their copies in `web/render.js` and, for `TRACK_TURN` and `TRACK_SHIFT`, `web/net.js`. The front of the train is one number for both tracks: use `along_track` or `onTrack` to get the axis and the place on it. Its boxes the page gets from `fps_train_parts`. Where it is follows from the tick and the hits on its button (`Rush`, `fps_train`), and only the numbers in `Rush` are in the snapshots. A hit may never change where the train was before it; every step runs with the train of the tick the page showed, exactly, on both sides. Its position is rounded to 1/1024 m, and `TRAIN_START`, `TRACK_SHIFT` and the period keep its way on each track a multiple of 30 m; both matter to passengers. Between the tracks passengers are turned by 90 degrees; the page turns its own look.
 - **The plane:** `src/plane.blood`, and `PLANE_AT` and `PLATFORM` in `web/render.js`, which light the hangar's platform and say when to get off. Like the sniper it is seconds in the player record, and is flown in `Player.step`. A crash is -1 there until the server kills the pilot. Speeds have to stay below 16 m/s, or they do not fit in a snapshot.

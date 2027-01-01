@@ -1,0 +1,129 @@
+namespace server
+
+/// Gives an order the way the `bfps` command does and returns the answer.
+fn order(mut s: Server, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    let i = s.find_room()
+    s.open_control(i)
+    s.conns[i].inbox.push_str(text)
+    s.received(i)
+    // Half a line is waited for.
+    assert s.conns[i].stage == .Control && s.conns[i].outbox.is_empty()
+    s.conns[i].inbox.push_str("\n")
+    s.received(i)
+    assert s.conns[i].stage == .Closing
+    let out = s.conns[i].outbox.to_str() ?? ""
+    s.closed(i)
+    out
+}
+
+test "the bfps command sees who plays, and never a code" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        join_from(mut s, "203.0.113.7")
+        join_as(mut s, "friend", ",\"match\":\"new\"")
+        s.rooms[0].game.players[0].kills = 3.0
+        s.rooms[0].game.players[0].deaths = 2.0
+        let out = order(mut s, "{\"order\":\"list\"}")
+        assert out.contains("{\"slot\":0,\"name\":\"x\",\"is_bot\":false,\"team\":-1,\"kills\":3,\"deaths\":2}")
+        assert out.contains("\"private match 1\"") && out.contains("friend") && !out.contains(s.rooms[2].code)
+        for bad in ["", "{", "{\"order\":\"x\"}", "{\"order\":\"ban\",\"room\":99}", "{\"order\":\"ban\",\"slot\":50,\"name\":\"\"}", "{\"order\":\"bots\",\"room\":5,\"count\":1}"] {
+            order(mut s, bad)
+        }
+        assert s.rooms[0].player_count() == 1 && s.bans.is_empty() && s.rooms[5].spare_bot() is .None
+    }
+}
+
+test "the bfps command bans and unbans" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = join_from(mut s, "203.0.113.7")
+        // Somebody else is in that slot by now.
+        assert order(mut s, "{\"order\":\"ban\",\"room\":0,\"slot\":0,\"name\":\"y\"}").contains("y is not there any more")
+        assert s.conns[a].seat is .Some(_)
+        let out = order(mut s, "{\"order\":\"ban\",\"room\":0,\"slot\":0,\"name\":\"x\"}")
+        assert out.contains("x is banned for a day") && out.contains("\"bans\":[{\"name\":\"x\",\"minutes\":1441}]")
+        assert s.conns[a].seat is .None
+        let again = join_from(mut s, "203.0.113.7")
+        assert s.conns[again].seat is .None
+        assert order(mut s, "{\"order\":\"unban\",\"name\":\"x\"}").contains("\"bans\":[]")
+        let later = join_from(mut s, "203.0.113.7")
+        assert s.conns[later].seat is .Some(_)
+        // Without an address they can only be removed.
+        s.conns[later].visitor = .None
+        assert order(mut s, "{\"order\":\"ban\",\"room\":0,\"slot\":0,\"name\":\"x\"}").contains("can come back")
+        assert s.conns[later].seat is .None && s.bans.is_empty()
+    }
+}
+
+test "without an address the browser tab is banned" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        let a = join_as(mut s, "seb", ",\"id\":\"tab\"")
+        let out = order(mut s, "{\"order\":\"ban\",\"room\":0,\"slot\":0,\"name\":\"seb\"}")
+        assert out.contains("only in that browser tab") && out.contains("\"bans\":[{\"name\":\"seb\"")
+        assert s.conns[a].seat is .None
+        // Under any name and in any match, but nobody else without an address.
+        let again = join_as(mut s, "other", ",\"id\":\"tab\",\"match\":\"teams\"")
+        assert s.conns[again].seat is .None && heard(mut s, again) == "closed: $BANNED"
+        for more in ["", ",\"id\":\"\"", ",\"id\":\"tab2\""] {
+            let b = join_as(mut s, "b", more)
+            assert s.conns[b].seat is .Some(_)
+        }
+        assert order(mut s, "{\"order\":\"unban\",\"name\":\"seb\"}").contains("\"bans\":[]")
+        let back = join_as(mut s, "seb", ",\"id\":\"tab\"")
+        assert s.conns[back].seat is .Some(_)
+    }
+}
+
+test "bots come, go, and make room for people" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 1, 0)
+        assert order(mut s, "{\"order\":\"bots\",\"room\":1,\"count\":5}").contains("added 5 bots to team deathmatch")
+        assert order(mut s, "{\"order\":\"bots\",\"room\":1,\"count\":-3}").contains("removed 3 bots")
+        let sizes: [u64; 2] = [0; 2]
+        for team in s.rooms[1].game.teams { if team >= 0 { sizes[team.to_u64()] += 1 } }
+        assert sizes[0] == 1 && sizes[1] == 1
+        assert order(mut s, "{\"order\":\"bots\",\"room\":0,\"count\":1000}").contains("added 50 bots")
+        // All have names of their own, and not the list from its start.
+        let names: Set<str> = Set.new()
+        for p in s.rooms[0].players { names.insert(p.name.clone()) }
+        assert names.len() == 50 && !names.contains("")
+        assert s.rooms[0].players[0].name != BOT_NAMES[0] || s.rooms[0].players[1].name != BOT_NAMES[1]
+        let a = connect(mut s)
+        say(mut s, a, "{\"version\":$VERSION,\"name\":\"x\"}")
+        assert s.conns[a].seat is .Some(_) && s.rooms[0].player_count() == 1
+        // The host of a private match can send them away like anybody.
+        let host = join_as(mut s, "host", ",\"match\":\"new\"")
+        order(mut s, "{\"order\":\"bots\",\"room\":2,\"count\":1}")
+        assert s.rooms[2].players[1].is_here() && s.rooms[2].host == .Some(0)
+        say(mut s, host, "{\"kick\":1}")
+        assert !s.rooms[2].players[1].is_here() && s.rooms[2].game.players[1].active == 0.0
+        // With only bots left it is empty, and nobody is its host.
+        order(mut s, "{\"order\":\"bots\",\"room\":2,\"count\":1}")
+        s.closed(host)
+        assert s.rooms[2].host is .None && s.rooms[2].player_count() == 0
+    }
+}
+
+test "bots walk, fight, and mostly stay off the tracks" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, std.sys.Random.Fixed } {
+        let s = Server.new("/web", 7, 0)
+        for n in 0..12u64 { s.add_bot(FREE_FOR_ALL_ROOM) }
+        let walked: f32 = 0.0
+        for tick in 0..7200u64 {
+            let before = s.rooms[0].game.players[0].pos
+            s.tick()
+            let moved = s.rooms[0].game.players[0].pos.distance(before)
+            if moved < 1.0 { walked += moved }
+        }
+        let kills: f32 = 0.0
+        let deaths: f32 = 0.0
+        for p in s.rooms[0].game.players {
+            kills += p.kills
+            deaths += p.deaths
+        }
+        assert walked > 150.0 && kills > 5.0
+        // Every other death is the train's.
+        assert deaths - kills <= kills / 4.0
+    }
+}

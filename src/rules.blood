@@ -1,0 +1,38 @@
+/// What can be chosen for a match: teams, when it ends, and which guns there are.
+namespace blood_fps
+
+const MAX_KILLS: u32 = 500
+const MAX_MINUTES: u32 = 60
+
+@derive(Copy, std.Eq)
+pub struct Rules {
+    pub teams: bool
+    /// How many win the match, of a player or with teams of a team; 0 is no limit.
+    pub kills: u32
+    /// How long it lasts at most; 0 is no limit.
+    pub minutes: u32
+    /// Whether teammates can hurt each other.
+    pub friendly_fire: bool
+    /// `NO_SNIPERS`, `SOME_SNIPERS` or `ONLY_SNIPERS`.
+    pub snipers: u32
+}
+
+pub const NO_SNIPERS: u32 = 0
+/// They lie around.
+pub const SOME_SNIPERS: u32 = 1
+/// Everybody always has one, and none lie around.
+pub const ONLY_SNIPERS: u32 = 2
+
+pub const FREE_FOR_ALL: Rules = Rules { teams: false, kills: 0, minutes: 0, friendly_fire: false, snipers: SOME_SNIPERS }
+pub const TEAM_DEATHMATCH: Rules = Rules { teams: true, kills: 75, minutes: 10, friendly_fire: false, snipers: SOME_SNIPERS }
+
+/// These rules with everything in its range: they may come from a page.
+pub fn Rules.limited(r: Rules) -> Rules {
+    Rules {
+        teams: r.teams
+        kills: std.num.min(r.kills, MAX_KILLS)
+        minutes: std.num.min(r.minutes, MAX_MINUTES)
+        friendly_fire: r.friendly_fire && r.teams
+        snipers: std.num.min(r.snipers, ONLY_SNIPERS)
+    }
+}

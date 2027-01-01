@@ -29,7 +29,7 @@ canvas { display: block; width: 100vw; height: 100vh; }
 
 #hud { position: fixed; inset: 0; pointer-events: none; user-select: none; }
 /* The size from the settings. Not for the crosshair, the scope and the red edges. */
-:is(#reloading, #toast, #get-off, #dead, #feed, #map, #corner), #hud #board, #touch > * { zoom: var(--hud); }
+:is(#reloading, #toast, #get-off, #dead, #feed, #map, #corner, #match, #over), #hud #board, #touch > * { zoom: var(--hud); }
 #aim { position: absolute; left: 50%; top: 50%; width: 40px; height: 40px; margin: -20px; overflow: visible; fill: none; }
 .crosshair { stroke: #fff; stroke-width: 1.5; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
 #dot { fill: #fff; opacity: 0; filter: drop-shadow(0 0 1px #000); }
@@ -63,7 +63,7 @@ canvas { display: block; width: 100vw; height: 100vh; }
 #map { position: absolute; right: 24px; bottom: 18px; width: 180px; height: 180px; border: 1px solid #ffffff59; background: #0a0a0acc; }
 .score { color: var(--grey); font-size: 13px; }
 .score b { color: #fff; }
-.score b:not(:first-child), #muted, #sniper-left, #plane-left { margin-left: 2ch; }
+.score b:not(:first-child), #muted, #sniper-left, #plane-left, #deaths-part { margin-left: 2ch; }
 #sniper-left, #plane-left { white-space: nowrap; }
 
 
@@ -76,12 +76,29 @@ canvas { display: block; width: 100vw; height: 100vh; }
 bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 #dead { position: absolute; top: 30%; width: 100%; font-size: 18px; text-align: center; }
+#dead p { width: fit-content; max-width: 100%; margin: 0 auto; padding: 0 1ch; background: #0a0a0acc; } /* as #over */
 .back { color: var(--grey); font-size: 14px; }
 .back b { color: #fff; }
 
 #feed { position: absolute; top: 18px; right: 24px; padding: 0; list-style: none; color: var(--grey); font-size: 13px; text-align: right; }
 #feed bdi { color: #fff; }
 #feed .stamp bdi { color: inherit; }
+
+/* The match at the top, my side filled, and who won it. hud.js sets the classes limited and over. */
+#match { position: absolute; top: 14px; width: 100%; display: grid; grid-template-columns: 1fr auto 1fr; gap: 0 2ch; align-items: center; font-size: 15px; white-space: nowrap; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+#match .stamp { justify-self: end; border-radius: 2px; text-shadow: none; }
+#match .limits { color: var(--grey); }
+#match b { color: #fff; }
+#match-rival { font-weight: 700; }
+#over { position: absolute; top: calc(50% - 84px); width: 100%; font-size: 20px; line-height: 32px; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+#over p { width: fit-content; margin: 0 auto; padding: 0 1ch; background: #0a0a0acc; } /* name tags go behind it */
+#over .back { line-height: 24px; }
+#over .stamp { text-shadow: none; }
+/* Who won is where these are, and soon everybody starts anew. */
+#hud.over :is(#toast, #get-off, #dead) { visibility: hidden; }
+#hud:has(#board:not([hidden])) #over { visibility: hidden; }
+body.narrow:not(.touch) .limited #feed { top: 48px; }
+body.narrow:not(.touch) .limited #feed li:nth-last-child(n+4) { display: none; }
 
 /* Stays in the lower half, clear of the crosshair, the feed and the death text. */
 #chat { max-width: 420px; margin-bottom: 10px; font-size: 13px; line-height: 20px; }
@@ -115,16 +132,20 @@ bdi { display: inline-block; max-width: 20ch; overflow: hidden; text-overflow: e
   user-select: text;
 }
 
-/* hud.js sets the row height and the number of columns. */
+/* hud.js sets the row height, the number of columns and the length of the longest number. */
 #board { max-width: calc(120px + 300px * var(--columns)); font-size: calc(var(--row) * 0.58); line-height: calc(var(--row) - 1px); cursor: default; }
 #board p { display: flex; justify-content: space-between; color: var(--grey); }
 #ranks { columns: var(--columns); column-gap: 40px; padding: 0; list-style: none; }
 #ranks li { display: flex; height: var(--row); border-top: 1px solid var(--rule); break-inside: avoid; }
-#ranks span { flex: none; width: 4ch; text-align: right; }
+#ranks span { flex: none; width: calc(var(--digits) * 1ch + 1ch); text-align: right; }
 #ranks .rank { width: 3ch; color: var(--grey); text-align: left; }
 #ranks .who { flex: 1; width: auto; min-width: 0; text-align: left; }
 #ranks .who .stamp { padding-right: 0.6ch; }
 #ranks bdi { max-width: 100%; }
+/* The teams next to each other: hud.js places the rows. */
+#board.beside #ranks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#ranks .team { font-weight: 700; }
+#board:not(.beside) .team:not(:first-child) { border-top-color: var(--grey); }
 #info .wide { grid-column: 1 / -1; }
 #hud #board {
   position: absolute;
@@ -185,7 +206,7 @@ h1 svg { flex: none; height: 0.86em; fill: currentColor; }
   z-index: -1;
   inset: 0;
   border-radius: 2px;
-  background: #fff;
+  background: var(--stamp, #fff); /* hud.js sets it to the color of a team */
 }
 
 #join { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 3ch; margin: clamp(20px, 4vh, 36px) 0; font-size: 18px; }
@@ -297,12 +318,12 @@ dl div { display: flex; padding: 3px 0; border-top: 1px solid var(--rule); }
 dt { flex: none; width: 13ch; font-weight: 700; }
 dd { color: var(--grey); }
 
-#settings { grid-template-columns: minmax(0, 1fr); max-width: 520px; font-size: 14px; }
-#settings div { align-items: center; min-height: 40px; }
-#settings dt { width: 14ch; }
-#settings dd { display: flex; flex: 1; align-items: center; gap: 2ch; min-width: 0; }
+.rows { grid-template-columns: minmax(0, 1fr); max-width: 520px; font-size: 14px; }
+.rows div { align-items: center; min-height: 40px; }
+.rows dt { width: 15ch; }
+.rows dd { display: flex; flex: 1; align-items: center; gap: 2ch; min-width: 0; }
 #settings output { width: 5ch; color: #fff; font-variant-numeric: tabular-nums; text-align: right; }
-#settings .choices { flex-wrap: wrap; gap: 0; margin-left: -0.8ch; }
+.rows .choices { flex-wrap: wrap; gap: 0; margin-left: -0.8ch; }
 .choice { padding: 0 0.8ch; border: 0; background: none; color: var(--grey); font: inherit; cursor: pointer; }
 .choice.stamp { color: var(--black); }
 #mute { margin-left: -0.8ch; color: #fff; text-decoration: underline; text-underline-offset: 3px; }
@@ -319,6 +340,37 @@ body:not(.touch) .choice:not(.stamp):hover { color: #fff; }
 #settings input::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 1px; background: #fff; }
 #settings input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--black), 0 0 0 5px #fff; }
 #settings input:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px var(--black), 0 0 0 5px #fff; }
+
+/* Which match to join, and the pages about private ones. match.js fills them. */
+#modes { width: 100%; margin-left: -0.8ch; font-size: 16px; cursor: default; }
+#menu.joined #modes, #menu.joined [data-open=private], #menu:not(.joined) [data-open=match] { display: none; }
+h3 { margin: 28px 0 8px; font: 700 16px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
+.note { color: var(--grey); font-size: 13px; }
+.go { padding: 0.25em 0.9ch; border: 0; background: none; font: 700 16px/1.4 ui-monospace, "SF Mono", Menlo, monospace; cursor: pointer; }
+body:not(.touch) .go:hover::before { background: #d4d4d4; }
+.go:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+.go[aria-disabled=true] { color: var(--grey); cursor: default; }
+.go[aria-disabled=true]::before { background: var(--rule) !important; }
+.note + .go { margin-top: 10px; }
+#by-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 3ch; font-size: 16px; }
+#by-code label { color: var(--grey); }
+#code { width: 12ch; margin-left: 1ch; padding: 0.2em 0; border: 0; border-bottom: 2px solid var(--grey); border-radius: 0; outline: none; background: none; color: #fff; font: inherit; }
+#code::placeholder { color: #5a5a5a; }
+#code:focus { border-color: #fff; }
+#code-error { margin-top: 10px; padding-left: 2ch; border-left: 3px solid var(--red); }
+#rules-row, .private-only { padding: 8px 0; }
+.rules dt { width: 16ch; }
+#match-mode, #match-host, .copied { color: #fff; }
+.copied { min-width: 0; overflow-wrap: anywhere; cursor: text; -webkit-user-select: text; user-select: text; }
+.copy { flex: none; margin-left: -0.8ch; text-decoration: underline; text-underline-offset: 3px; }
+#teams .choice { color: var(--team); }
+#teams .choice.stamp { color: var(--black); }
+#teams .stamp::before { background: var(--team); }
+#teams [aria-disabled=true] { opacity: 0.45; cursor: default; }
+#uneven { padding-left: 0.8ch; font-size: 13px; }
+#leave { max-width: 520px; border-bottom: 1px solid var(--rule); font-size: 16px; }
+#match-players { max-width: 520px; padding: 0; list-style: none; }
+#match-players li { display: flex; justify-content: space-between; align-items: center; min-height: 40px; border-top: 1px solid var(--rule); }
 
 #source { margin-top: 24px; font-size: 13px; }
 #source a { color: var(--grey); text-decoration: none; }
@@ -395,6 +447,11 @@ body.touch #feed { top: calc(var(--top) + 96px); right: var(--right); font-size:
 body.touch #feed li:nth-last-child(n+4) { display: none; }
 body.touch #dead { top: calc(50% - 28px); font-size: 15px; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 body.touch #dead .stamp { text-shadow: none; }
+/* Over the crosshair, like the text when dead. */
+body.touch #over { top: calc(50% - 28px); font-size: 17px; line-height: 28px; }
+body.touch #hud.over #aim { visibility: hidden; }
+/* The match takes the upper of the two lines between the buttons and the map. */
+body.touch #match { left: calc(var(--left) + 168px); right: calc(var(--right) + 96px); top: var(--top); width: auto; height: 22px; gap: 0 1ch; font-size: 12px; line-height: 20px; }
 
 /* The input is at the top, so it is above any keyboard before its height is known, and iOS does not scroll the page. */
 body.touch #chat {
@@ -426,30 +483,41 @@ body.touch #menu {
 body.touch [data-page=home] { display: flex; flex-direction: column; }
 body.touch :is(#paused, #join, #error, #sideways) { order: -1; }
 body.touch h1 { font-size: min(18vw, 22vh, 260px); }
-body.touch :is(#name, #play) { min-height: 44px; }
+body.touch :is(#name, #play, #code, .go, .item) { min-height: 44px; }
 body.touch #lead { margin-bottom: 24px; }
 body.touch .keys { display: none; }
 body.touch .gestures { display: grid; }
 body.touch :is(.return, .choice) { min-height: 44px; }
 body.touch .return { padding-right: 2ch; }
-body.touch .choice { padding: 0 1ch; }
-body.touch #settings :is(#mute, .choices) { margin-left: -1ch; }
+body.touch .choice { min-width: 44px; padding: 0 1ch; }
+body.touch :is(#mute, #modes, .copy, .rows .choices) { margin-left: -1ch; }
 body.touch .choice.stamp::before { inset: 10px 0; } /* the stamp stays text high, the target 44 px */
-body.touch #settings dt { width: 13ch; }
-body.touch #settings dd { gap: 1.5ch; }
+body.touch .rows dt { width: 14ch; }
+body.touch .rows dd { gap: 1.5ch; }
+body.touch .rules dt { width: 16ch; }
+body.touch .private-only { padding: 0; }
+body.touch #modes { font-size: 14px; }
 body.touch #settings input { height: 44px; }
 body.touch #source a { display: inline-block; padding: 11px 2ch 11px 0; }
 
 /* The keyboard leaves very little of a phone held sideways: the input goes next to the small buttons. */
 @media (max-height: 500px) and (min-width: 561px) {
   body.touch #chat.open { --chat-top: var(--top); left: calc(var(--left) + 168px); }
-  body.touch #hud:has(#chat.open) .score { visibility: hidden; }
+  body.touch #hud:has(#chat.open) :is(.score, #match) { visibility: hidden; }
+}
+
+/* The score is the lower line then. What no longer fits goes under the crosshair, and the deaths are on the scoreboard. */
+@media (min-width: 561px) {
+  body.touch .limited .score { top: calc(var(--top) + 22px); height: 22px; font-size: min(13px, 0.0185 * var(--wide)); white-space: nowrap; }
+  body.touch .limited #deaths-part { display: none; }
+  body.touch .limited :is(#sniper-left, #plane-left) { position: fixed; left: 0; right: 0; top: calc(50% + 50px); margin: 0; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 }
 
 /* Low screens, or a large HUD (hud.js): the feed goes beside the map, clear of the buttons under it. */
 @media (min-width: 561px) {
   body.touch.low #feed { top: var(--below); right: calc(var(--right) + 96px); }
   body.touch.low #feed li:nth-last-child(n+3) { display: none; }
+  body.touch.low .limited #feed bdi { max-width: 10ch; }
   body.touch.low #get-off { top: calc(50% - 72px); }
 }
 
@@ -458,6 +526,9 @@ body.touch #source a { display: inline-block; padding: 11px 2ch 11px 0; }
 @media (min-height: 700px) and (min-width: 700px) { body.touch #touch { --bottom: 80px; --right: max(20px, env(safe-area-inset-right) / var(--hud)); } }
 
 @media (max-width: 560px) {
+  /* The choices of a rule go under its name, or they would wrap. */
+  .rules div { display: block; padding-top: 8px; }
+  body.touch [data-page=match] .rows:not(.rules) dt { width: 8ch; }
   body.touch { --chat-top: calc(var(--below) + 92px); }
   /* No room for the minimap: the corner it would take is full. */
   body.touch #map { display: none; }
@@ -466,6 +537,10 @@ body.touch #source a { display: inline-block; padding: 11px 2ch 11px 0; }
   /* The line at the top is full: the sniper's and the plane's time go under the crosshair. */
   body.touch #sniper-left, body.touch #plane-left { position: fixed; left: 0; right: 0; top: calc(50% + 50px); margin: 0; text-align: center; text-shadow: 0 0 3px #000, 0 0 3px #000; }
   body.touch #plane-left { top: calc(50% + 68px); }
+  /* Beside the buttons: the clock, and the two sides under it. */
+  body.touch #match { right: var(--right); height: 44px; grid-template: "limits limits" 22px "own rival" 22px / auto auto; justify-content: start; font-size: min(13px, 0.033 * var(--wide)); }
+  body.touch #match .limits { grid-area: limits; }
+  body.touch .limited #muted { top: -52px; }
   body.touch #feed { top: calc(var(--below) + 26px); }
   body.touch #feed bdi { max-width: 12ch; }
   body.touch #chat { width: min(420px, var(--wide) - var(--left) - var(--right)); }

@@ -1,4 +1,5 @@
-// The menu's pages: home (join, or resume), scores, settings and controls. Esc and back return home.
+// The menu's pages: home (join, or resume), private and match (filled by match.js), scores, settings and controls.
+// Esc and back return home.
 
 const menu = document.getElementById('menu')
 const pages = [...menu.querySelectorAll('.page')]

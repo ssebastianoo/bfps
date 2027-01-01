@@ -63,8 +63,9 @@ fn Player.reaches(p: Player, at: math.Vec3) -> bool {
         && p.pos.y <= at.y + PICKUP_HEIGHT && top >= at.y
 }
 
-/// Gives pickup `i` to whoever reaches it first, or counts down to its return.
+/// Gives pickup `i` to whoever reaches it first, or counts down to its return. Under other rules there are none.
 pub fn Match.tick_pickup(mut m: Match, i: u64) {
+    if m.rules.snipers != SOME_SNIPERS { return }
     if !m.pickups[i].present {
         m.pickups[i].back_in -= STEP_SECONDS
         if m.pickups[i].back_in <= 0.0 { m.place_pickup(i) }

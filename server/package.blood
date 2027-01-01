@@ -1,4 +1,4 @@
-/// The native game server: serves web/ and runs the one match everybody plays in.
+/// The native game server: serves web/ and runs the matches.
 /// Only the pure parts of `http` are used, which parse and write HTTP and WebSocket bytes, but the
 /// capabilities of the whole package have to be granted.
 Package {

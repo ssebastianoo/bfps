@@ -1,6 +1,6 @@
 <img src="assets/banner.svg" width="100%" alt="blood fps: a free-for-all in the dark, for up to 50 players. five hits kill. burst a drop to heal.">
 
-a multiplayer shooter in the browser. the game and its server are written in [Blood](https://github.com/anomalyco/blood).<br>
+a multiplayer shooter in the browser: a free-for-all, team deathmatch, and private matches for you and your friends. the game and its server are written in [Blood](https://github.com/anomalyco/blood).<br>
 the **same code** runs natively on the server and as WebAssembly in the page, so your own moves are instant and the server still decides who dies.<br>
 no engine. no npm packages. no build step for the page.
 
@@ -52,7 +52,37 @@ bfps.example {
 
 bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes on. let only Cloudflare reach the proxy, through a tunnel or [authenticated origin pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/): anybody else could write any address in it. without the header, cheaters are removed but can come back. `./unban.sh name` lets one back in, by the name in the server's log; restarting the server lifts all bans.
 
+## matches
+
+the menu asks what to play before you join. to change it later, leave the match there.
+
+- **free-for-all.** up to 50 players, everybody against everybody, without an end.
+- **team deathmatch.** blue against orange. a kill is a point for your team. the first team with 75 wins, or the one that is ahead after 10 minutes. shots pass through teammates. you join the smaller team, and can switch in the menu unless that makes the teams uneven. switching takes three seconds, like dying, but counts no death.
+- **private match.** only for whoever has its code.
+
+a match with a limit ends with ten seconds in which nobody can be hurt by shots and nothing counts. then the next one starts by itself, from zero.
+
+### private matches
+
+**private match** in the menu makes one, or joins one by its code or link. whoever makes it is the host and picks the rules:
+
+| | |
+|---|---|
+| **mode** | free-for-all or teams |
+| **kills to win** | 25, 50, 75, 100 or none, which is no limit |
+| **minutes** | 5, 10, 20 or none |
+| **friendly fire** | only in teams. killing a teammate costs you a kill and your team a point, and does not heal |
+| **snipers** | none, some lying around, or only snipers: everybody always has one |
+
+to share it, open **match** in the menu and copy the link, `https://<host>/#<code>`. it opens the game with that match picked. or tell them the code: six letters and digits, upper or lower case.
+
+the host can change the rules there, which restarts the match for everybody, and remove players, who cannot come back to that match. when the host leaves, whoever joined first of the others is the new one.
+
+an empty private match is kept for a minute, so reloading the page is fine. there can be 16 at once, four of them made from the same address; when all are taken, a new one replaces the one that has been empty the longest. restarting the server ends them all.
+
 ## rules
+
+these are for every match, unless its host changed them.
 
 - **aim high.** you have 100 health. a hit takes 35 from the head, 20 from the body and 5 from the legs.
 - **get close.** past 25 metres shots lose strength, down to a quarter at 75.
@@ -85,7 +115,7 @@ bans go by the `CF-Connecting-IP` header, which Cloudflare sets and Caddy passes
 
 on Windows and Linux, ctrl+w closes the tab. crouch with c.
 
-esc opens the menu: resume, scores, settings and controls. settings has volume, mute, look sensitivity, field of view, fisheye, hud size and graphics: low, medium or high. the field of view is in degrees across a 16:9 screen, and does not change what you see down the sights. fisheye fits more in at the edges. hud size is also for the buttons on phones, and stops growing before things overlap. this browser keeps them.
+esc opens the menu: resume, match, scores, settings and controls. match shows what is played, the code and link of a private match and the host's rules, and is where you switch teams or leave. settings has volume, mute, look sensitivity, field of view, fisheye, hud size and graphics: low, medium or high. the field of view is in degrees across a 16:9 screen, and does not change what you see down the sights. fisheye fits more in at the edges. hud size is also for the buttons on phones, and stops growing before things overlap. this browser keeps them.
 
 ### on phones and tablets
 
@@ -121,11 +151,13 @@ this needs https, or localhost.
 | `src/targets.blood` | floating drops |
 | `src/train.blood` | the train: when it comes, its wagons, whom it carries and whom it hits |
 | `src/plane.blood` | what is out there, and how it flies |
-| `src/match.blood` | the match: players, damage, respawning, scores |
+| `src/match.blood` | the match: players, teams, damage, respawning, scores, its end and the next one |
+| `src/rules.blood` | what can be set for a match, and its limits |
 | `src/exports.blood` | functions the page calls |
 | `src/game_tests.blood` | tests |
 | `server/main.blood` | the program: sockets and the 60 Hz loop |
-| `server/server.blood` | joining, chat, and what everybody is told |
+| `server/server.blood` | the matches, joining, hosts, chat, and what everybody is told |
+| `server/room.blood` | one match on the server: who plays in it, its host and its code |
 | `server/conn.blood` | HTTP and WebSocket connections |
 | `server/input.blood` | input queue and speed limit |
 | `server/watch.blood` | spotting aimbots and triggerbots |
@@ -139,10 +171,11 @@ this needs https, or localhost.
 | `web/touch.js` | stick, buttons and looking around on touch screens |
 | `web/net.js` | connection, prediction and interpolation |
 | `web/render.js` | WebGL 2 renderer and effects |
-| `web/hud.js` | health, bullets, sniper time and scope, scores, kill feed, chat and name tags |
-| `web/menu.js` | the menu's pages: home, scores, settings and controls |
+| `web/hud.js` | health, bullets, sniper time and scope, team scores and clock, who won, scores, kill feed, chat and name tags |
+| `web/menu.js` | the menu's pages: home, private match, match, scores, settings and controls |
+| `web/match.js` | the menu's side of matches: picking, making, sharing and running one |
 | `web/settings.js` | the settings page: volume, sensitivity, field of view, fisheye, hud size and graphics |
-| `web/minimap.js` | the minimap: blocks, drops and snipers around you, without the other players |
+| `web/minimap.js` | the minimap: blocks, drops, snipers and teammates around you, never the others |
 | `web/audio.js` | synthesized sounds |
 | `web/favicon.png` | the tab icon: a drop drawn by `web/render.js`, with a glow added |
 | `web/manifest.webmanifest`, `web/icon-*.png` | what browsers need to install the game as an app |

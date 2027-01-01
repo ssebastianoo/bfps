@@ -42,8 +42,8 @@ pub struct Conn {
     pub visitor: Option<std.sys.IpAddr>
     /// When to hang up, or for a socket that has not joined yet, to refuse it.
     pub deadline: u64
-    /// The player's slot once they joined.
-    pub slot: Option<u64>
+    /// Where they play once they joined. A room and a player with this connection always agree on it.
+    pub seat: Option<Seat>
     /// The fragments of a message so far, and the opcode of the first one; 0 between messages.
     message: std.bytes.Bytes
     opcode: u8
@@ -60,7 +60,7 @@ pub fn Conn.new() -> Conn {
         peer: .None
         visitor: .None
         deadline: NEVER
-        slot: .None
+        seat: .None
         message: std.bytes.Bytes.new()
         opcode: 0
         allowance: MESSAGE_BURST

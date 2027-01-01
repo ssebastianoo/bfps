@@ -1,4 +1,4 @@
-/// The server's side: one endless free-for-all.
+/// The server's side: one match, endless or played to a limit, with or without teams.
 namespace blood_fps
 
 /// Health for bursting a target.
@@ -18,6 +18,14 @@ const MAX_REWIND_STEPS: f64 = 24.0
 /// The latest tick and the 24 before it: 0.4 s.
 pub const HISTORY: u64 = 25
 pub const MAX_EVENTS: u64 = 128
+
+pub const NO_TEAM: i32 = -1
+pub const TEAM_COUNT: u64 = 2
+const TICKS_PER_SECOND: u64 = 60
+/// From the end of a match to the start of the next: 10 s.
+pub const OVER_TICKS: u64 = 600
+/// Kills and scores travel as 16 bits.
+const MAX_SCORE: u32 = 65535
 
 /// Array sizes must be literals; a test ties them to the constants.
 /// About 40 KB: change it in place instead of copying it.
@@ -40,6 +48,16 @@ pub struct Match {
     pub events: [Event; 128]
     pub event_count: u32
     pub random: u32
+    pub rules: Rules
+    /// By slot; `NO_TEAM` without teams or for an unused slot.
+    pub teams: [i32; 50]
+    pub scores: [u32; 2]
+    /// The tick at which the clock started.
+    pub started: u64
+    /// The tick of the next start once the match is over; 0 while it is played.
+    pub over_until: u64
+    /// The team that won, or without teams the slot; -1 while it is played, for a tie, or if the winner left.
+    pub winner: i32
 }
 
 pub fn Match.new(seed: u32) -> Match {
@@ -57,9 +75,21 @@ pub fn Match.new(seed: u32) -> Match {
         events: [NO_EVENT; 128]
         event_count: 0
         random: seed
+        rules: FREE_FOR_ALL
+        teams: [NO_TEAM; 50]
+        scores: [0; 2]
+        started: 0
+        over_until: 0
+        winner: -1
     }
     for i in 0..TARGET_COUNT { m.respawn_target(i) }
     for i in 0..PICKUP_COUNT { m.place_pickup(i) }
+    m
+}
+
+pub fn Match.with_rules(seed: u32, rules: Rules) -> Match {
+    let m = Match.new(seed)
+    m.set_rules(rules)
     m
 }
 
@@ -76,8 +106,8 @@ pub fn Match.emit(mut m: Match, e: Event) {
     m.event_count += 1
 }
 
-/// A random free spot on the ground, away from living players if one turns up.
-fn Match.find_spawn(mut m: Match) -> math.Vec3 {
+/// A random free spot on the ground for `slot`, away from the living who are not on their team if one turns up.
+fn Match.find_spawn(mut m: Match, slot: u64) -> math.Vec3 {
     let best = SAFE_SPAWN
     let best_gap: f32 = -1.0
     for n in 0..SPAWN_TRIES {
@@ -91,8 +121,9 @@ fn Match.find_spawn(mut m: Match) -> math.Vec3 {
         }
         if at.length() <= SPAWN_REACH && !is_on_track(at) && !hits_block(box) {
             let gap = SPAWN_FAR
-            for p in m.players {
-                if p.is_alive() { gap = std.f32.min(gap, at.distance(p.pos)) }
+            for i in 0..MAX_PLAYERS {
+                let p = m.players[i]
+                if i != slot && p.is_alive() && !m.are_teammates(slot, i) { gap = std.f32.min(gap, at.distance(p.pos)) }
             }
             if gap > best_gap {
                 best = at
@@ -106,7 +137,7 @@ fn Match.find_spawn(mut m: Match) -> math.Vec3 {
 
 /// Puts the player in `slot` into the arena, facing its centre. The score stays.
 fn Match.spawn(mut m: Match, slot: u64) {
-    let at = m.find_spawn()
+    let at = m.find_spawn(slot)
     m.players[slot] = Player {
         pos: at
         yaw: wrap_yaw(std.f32.atan2(at.x, at.z))
@@ -119,6 +150,7 @@ fn Match.spawn(mut m: Match, slot: u64) {
         train: TRAIN_AWAY
         ..NO_PLAYER
     }
+    if m.rules.snipers == ONLY_SNIPERS { m.players[slot].take_sniper() }
     m.lives[slot] = m.new_life()
     m.safe_until[slot] = m.ticks + SPAWN_SAFE_TICKS
     m.emit(Event { kind: EVENT_SPAWN, position: at, victim: slot.to_f32(), ..NO_EVENT })
@@ -127,6 +159,9 @@ fn Match.spawn(mut m: Match, slot: u64) {
 pub fn Match.join(mut m: Match, slot: u64) {
     if slot >= MAX_PLAYERS { return }
     m.leave(slot)
+    // Whoever comes first gets a whole match, not what is left of one without players.
+    if m.is_empty() { m.restart() }
+    if m.rules.teams { m.teams[slot] = m.team_in_need() }
     m.spawn(slot)
 }
 
@@ -134,7 +169,139 @@ pub fn Match.leave(mut m: Match, slot: u64) {
     if slot >= MAX_PLAYERS { return }
     m.players[slot] = NO_PLAYER
     m.lives[slot] = 0
+    m.teams[slot] = NO_TEAM
+    // The next player in the slot did not win.
+    if !m.rules.teams && m.winner == slot.to_i32() { m.winner = -1 }
 }
+
+fn Match.is_empty(m: Match) -> bool {
+    for p in m.players {
+        if p.active != 0.0 { return false }
+    }
+    true
+}
+
+// Teams
+
+fn Match.are_teammates(m: Match, a: u64, b: u64) -> bool { m.teams[a] != NO_TEAM && m.teams[a] == m.teams[b] }
+
+fn Match.team_sizes(m: Match) -> [u64; 2] {
+    let sizes: [u64; 2] = [0; 2]
+    for team in m.teams {
+        if team != NO_TEAM { sizes[team.to_u64()] += 1 }
+    }
+    sizes
+}
+
+/// The team for the next player: the smaller one, or the one behind.
+fn Match.team_in_need(m: Match) -> i32 {
+    let sizes = m.team_sizes()
+    if sizes[0] != sizes[1] { return if sizes[0] < sizes[1] { 0 } else { 1 } }
+    if m.scores[1] < m.scores[0] { 1 } else { 0 }
+}
+
+/// Puts a player on a team. They wait for their next life there as if they had died, or changing over and over
+/// would keep anybody healed and protected; but it counts no death.
+pub fn Match.set_team(mut m: Match, slot: u64, team: i32) {
+    if !m.rules.teams || slot >= MAX_PLAYERS || team < 0 || team >= TEAM_COUNT.to_i32() { return }
+    if m.players[slot].active == 0.0 || m.teams[slot] == team { return }
+    m.teams[slot] = team
+    if m.players[slot].is_alive() { m.fall(slot) }
+}
+
+/// Moves players from the bigger team until the teams differ by one at most. For the start of a match: they spawn anew at once.
+pub fn Match.balance(mut m: Match) {
+    if !m.rules.teams { return }
+    let sizes = m.team_sizes()
+    let bigger: u64 = if sizes[0] > sizes[1] { 0 } else { 1 }
+    for n in 0..(sizes[bigger] - sizes[1 - bigger]) / 2 {
+        let pick: u64 = 0
+        for i in 0..MAX_PLAYERS {
+            if m.teams[i] == bigger.to_i32() { pick = i }
+        }
+        m.teams[pick] = 1 - bigger.to_i32()
+        m.spawn(pick)
+    }
+}
+
+// Start and end
+
+/// Applies new rules, as far as they are in range, and starts the match anew with whoever plays.
+pub fn Match.set_rules(mut m: Match, rules: Rules) {
+    m.rules = rules.limited()
+    m.scores = [0; 2]
+    for i in 0..MAX_PLAYERS {
+        if !m.rules.teams {
+            m.teams[i] = NO_TEAM
+        } else if m.players[i].active != 0.0 && m.teams[i] == NO_TEAM {
+            m.teams[i] = m.team_in_need()
+        }
+    }
+    m.restart()
+    for i in 0..PICKUP_COUNT {
+        if m.rules.snipers != SOME_SNIPERS { m.pickups[i] = NO_PICKUP } else if !m.pickups[i].present { m.place_pickup(i) }
+    }
+}
+
+/// Starts the match anew with whoever plays. The ticks go on, and with them the train.
+pub fn Match.restart(mut m: Match) {
+    m.scores = [0; 2]
+    m.winner = -1
+    m.over_until = 0
+    m.started = m.ticks
+    // First all are taken away, so that nobody keeps clear of where someone was.
+    for i in 0..MAX_PLAYERS {
+        if m.players[i].active != 0.0 { m.players[i] = Player { active: 1.0, ..NO_PLAYER } }
+    }
+    for i in 0..MAX_PLAYERS {
+        if m.players[i].active != 0.0 { m.spawn(i) }
+    }
+}
+
+pub fn Match.is_over(m: Match) -> bool { m.over_until != 0 }
+
+/// Until the match ends, or once it is over until the next one starts. `None` if only kills, or nothing, can end it.
+pub fn Match.seconds_left(m: Match) -> Option<u32> {
+    if !m.is_over() && m.rules.minutes == 0 { return .None }
+    let end = if m.is_over() { m.over_until } else { m.time_up() }
+    let ticks = if end > m.ticks { end - m.ticks } else { 0 }
+    .Some(((ticks + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND).to_u32())
+}
+
+fn Match.time_up(m: Match) -> u64 { m.started + m.rules.minutes.to_u64() * 60 * TICKS_PER_SECOND }
+
+/// Who is ahead, a team or without teams a slot, and their kills. -1 if they share the lead or nobody has any.
+fn Match.leader(m: Match) -> (i32, u32) {
+    let leader: i32 = -1
+    let best: u32 = 0
+    for i in 0..if m.rules.teams { TEAM_COUNT } else { MAX_PLAYERS } {
+        let kills = if m.rules.teams { m.scores[i] } else { m.players[i].kills.to_u32() }
+        if kills > best {
+            leader = i.to_i32()
+            best = kills
+        } else if kills == best {
+            leader = -1
+        }
+    }
+    (leader, best)
+}
+
+/// Ends the match at its limit, and starts the next one some time later. Only once per tick, after everybody's
+/// shots, so that two who get there in the same tick share the lead instead of the lower slot winning.
+fn Match.referee(mut m: Match) {
+    if m.is_over() {
+        if m.ticks >= m.over_until { m.restart() }
+        return
+    }
+    if m.rules.kills == 0 && m.rules.minutes == 0 { return }
+    let (leader, best) = m.leader()
+    if m.rules.kills != 0 && best >= m.rules.kills || m.rules.minutes != 0 && m.ticks >= m.time_up() {
+        m.winner = leader
+        m.over_until = m.ticks + OVER_TICKS
+    }
+}
+
+// Shots
 
 /// A shot and whom it hit, for judging the aim.
 pub struct Shot {
@@ -156,11 +323,16 @@ pub fn Match.input(mut m: Match, slot: u64, keys: u32, yaw: f32, pitch: f32, sho
     if fired && m.players[slot].is_alive() { .Some(m.shoot(slot, (now - seen).to_f32())) } else { .None }
 }
 
+/// Whether shots of `slot` hit player `i`; otherwise they pass through.
+fn Match.can_hurt(m: Match, slot: u64, i: u64) -> bool {
+    // By the clock of now, not of what the shooter saw: the protected get their whole time.
+    !m.is_over() && m.ticks > m.safe_until[i] && (m.rules.friendly_fire || !m.are_teammates(slot, i))
+}
+
 fn Match.shoot(mut m: Match, slot: u64, ago: f32) -> Shot {
     let bodies = [NO_BODY; 60]
     for i in 0..BODY_COUNT {
-        // By the clock of now, not of what the shooter saw: the protected get their whole time.
-        if i >= MAX_PLAYERS || m.ticks > m.safe_until[i] { bodies[i] = m.body_ago(i, ago) }
+        if i >= MAX_PLAYERS || m.can_hurt(slot, i) { bodies[i] = m.body_ago(i, ago) }
     }
     let p = m.players[slot]
     let dir = look_dir(p.yaw, p.pitch)
@@ -232,22 +404,34 @@ fn Match.damage_player(mut m: Match, shooter: u64, victim: u64, damage: f32) -> 
     m.players[victim].health -= damage
     if m.players[victim].health > 0.0 { return EVENT_WOUND }
     m.die(victim)
-    m.players[shooter].kills += 1.0
+    let team = m.teams[shooter]
+    if m.are_teammates(shooter, victim) {
+        m.players[shooter].kills = std.f32.max(m.players[shooter].kills - 1.0, 0.0)
+        if m.scores[team.to_u64()] > 0 { m.scores[team.to_u64()] -= 1 }
+        return EVENT_KILL
+    }
+    m.players[shooter].kills = std.f32.min(m.players[shooter].kills + 1.0, MAX_SCORE.to_f32())
+    if team != NO_TEAM { m.scores[team.to_u64()] = std.num.min(m.scores[team.to_u64()] + 1, MAX_SCORE) }
     m.players[shooter].health = std.f32.min(m.players[shooter].health + KILL_HEALTH, PLAYER_HEALTH)
     EVENT_KILL
 }
 
 pub fn Match.die(mut m: Match, victim: u64) {
+    m.fall(victim)
+    if !m.is_over() { m.players[victim].deaths += 1.0 }
+}
+
+/// Ends a life without counting it.
+fn Match.fall(mut m: Match, victim: u64) {
     m.players[victim].health = 0.0
     m.players[victim].vel = math.Vec3.ZERO
     m.players[victim].sniper = 0.0
     m.players[victim].plane = 0.0
     m.players[victim].respawn_in = PLAYER_RESPAWN_SECONDS
-    m.players[victim].deaths += 1.0
     m.lives[victim] = 0
 }
 
-/// One world step: targets, pickups, flashes and respawns, then everyone's place goes into the history.
+/// One world step: targets, pickups, flashes, respawns and the end of the match, then everyone's place goes into the history.
 pub fn Match.tick(mut m: Match) {
     for i in 0..TARGET_COUNT { m.tick_target(i) }
     for i in 0..PICKUP_COUNT { m.tick_pickup(i) }
@@ -258,10 +442,14 @@ pub fn Match.tick(mut m: Match) {
             if !m.players[i].is_alive() {
                 m.players[i].respawn_in = std.f32.max(m.players[i].respawn_in - STEP_SECONDS, 0.0)
                 if m.players[i].respawn_in == 0.0 { m.spawn(i) }
+            } else if m.rules.snipers == ONLY_SNIPERS && m.players[i].sniper < SNIPER_SECONDS / 2.0 {
+                // Long before it runs out, so that the gun never changes.
+                m.players[i].sniper = SNIPER_SECONDS
             }
         }
     }
     let at = m.ticks % HISTORY * BODY_COUNT
     m.ticks += 1
+    m.referee()
     for i in 0..BODY_COUNT { m.history[at + i] = m.body_now(i) }
 }

@@ -23,12 +23,25 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 - Shots are checked against where the others were on the shooter's screen: the server keeps a short history and rewinds. Anything that changes the body's size or place has to be in that history.
 - `server/watch.blood` judges aim from what the server saw itself, and removes players. It must never take a good player for a bot: when unsure, count nothing. After changing it or the input timing, play it against real aim, not only the tests.
 - `server/bans.blood` bans by address. Never ban an address that may be a proxy: that would be everybody.
-- One server thread owns the match and all sockets. Nothing in it may block, and a slow client may only fill its own outbox.
+- One server thread owns all matches and all sockets. Nothing in it may block, and a slow client may only fill its own outbox.
+
+## Matches
+
+- The server runs several matches ("rooms") at once, each with its own `Match`, players and ticks. `ffa` and `teams` are public and always there; up to 16 private ones are made by players and reached by a code.
+- Nothing may cross from one room to another: snapshots, rosters, chat, hosts and slots are a room's own. Only the page ids, the bans and the connections are the whole server's: an id that joins is looked for in every room.
+- A code is the only key to a private match: take it from the secure random source, never from the match's `random`, and never log it.
+- The host is a slot of the room, or -1 in public ones. Check on the server that a message for the host comes from the host; what somebody may not do is ignored, and only malformed messages close the connection.
+- An empty private room is kept for 60 s, and stands still meanwhile. Everything that makes somebody leave has to go the same way, or the room gets no new host or never expires.
+- `Match.restart` begins the next match in the same `Match`. Ticks go on, because the train, the history and the pages' clocks count in them; `started` tells the server that it happened.
+- While a match is over, and for teammates without friendly fire, shots pass through: `Match.shoot` takes those bodies away as it does for spawn protection, and `guessShot` in `web/net.js` has to do the same.
+- The rules are not in `Player.step`. What the page cannot predict, such as a sniper that is refilled, may not change anything it can see in the middle of a life.
 
 ## Things that must change together
 
 - **Player record** (22 floats): `src/player.blood`, `server/snapshot.blood`, `web/net.js`, and the copies of `PLAYERS` and `PLAYER_FLOATS` in `web/render.js`.
-- **Wire format:** described at the top of `web/net.js`; written in `server/snapshot.blood` and read in `server/input.blood`.
+- **Wire format:** described at the top of `web/net.js`; written in `server/snapshot.blood` and read in `server/input.blood`. Of the match itself a snapshot has 8 bytes, between the train's `Rush` and the events: whether it is over, the winner, both teams' scores and the seconds left. Who is in which team, the rules and the host come in the roster message, which has to go out whenever one of them changes.
+- **Rules of a match:** `src/rules.blood` with its limits, the JSON in `server/server.blood`, `web/net.js`, and the form and texts in `web/match.js` and `web/index.html`.
+- **Teams:** 0 is blue, 1 is orange, -1 is none, everywhere. Names and colours are `TEAMS` in `web/net.js`. `web/render.js` has tints of its own for the figures, which have to go with them.
 - **The train's tracks and cars:** `src/train.blood`, and their copies in `web/render.js` and, for `TRACK_TURN` and `TRACK_SHIFT`, `web/net.js`. The front of the train is one number for both tracks: use `along_track` or `onTrack` to get the axis and the place on it. Its boxes the page gets from `fps_train_parts`. Where it is follows from the tick and the hits on its button (`Rush`, `fps_train`), and only the numbers in `Rush` are in the snapshots. A hit may never change where the train was before it; every step runs with the train of the tick the page showed, exactly, on both sides. Its position is rounded to 1/1024 m, and `TRAIN_START`, `TRACK_SHIFT` and the period keep its way on each track a multiple of 30 m; both matter to passengers. Between the tracks passengers are turned by 90 degrees; the page turns its own look.
 - **The plane:** `src/plane.blood`, and `PLANE_AT` and `PLATFORM` in `web/render.js`, which light the hangar's platform and say when to get off. Like the sniper it is seconds in the player record, and is flown in `Player.step`. A crash is -1 there until the server kills the pilot. Speeds have to stay below 16 m/s, or they do not fit in a snapshot.
 - **`STEP_HEIGHT`:** in `src/player.blood`, and its copy in `web/net.js`, which smooths the eye over stairs.
@@ -48,7 +61,7 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 
 ## Rules
 
-- Clients are hostile. Validate and limit everything they send, and never log chat.
+- Clients are hostile. Validate and limit everything they send, and never log chat or the codes of private matches.
 - Names and chat reach the page only through `textContent`.
 - Without `--host` the server stays on 127.0.0.1. Always keep the check that `Origin` matches `Host`.
 - The page is also served over plain http: no APIs that need a secure context.
@@ -57,6 +70,6 @@ Changes in `web/` other than `game.wasm` only need a page reload. Changes in `sr
 
 ## Style
 
-- Look: `#0a0a0a` background, thin grey edges, white lowercase monospace, Anton only for the title. Red `#dc1f3a` is for blood, shots and the title.
+- Look: `#0a0a0a` background, thin grey edges, white lowercase monospace, Anton only for the title. Red `#dc1f3a` is for blood, shots and the title. Blue `#4aa3ff` and orange `#ff9a3c` are for the teams and nothing else.
 - Text on the page is short, lowercase and plain.
 - Small, direct code. Comments say why, not what. No options nobody asked for.

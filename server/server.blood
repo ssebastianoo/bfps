@@ -1,4 +1,4 @@
-/// The server's state and rules: who is connected, who plays, and what everybody is told.
+/// The server's state and rules: who is connected, who plays where, and what everybody is told.
 namespace server
 
 /// Sockets are half of these at most, and 256 open files is a common limit.
@@ -10,9 +10,17 @@ const IDLE_TICKS: u64 = 60 * TICKS_PER_SECOND
 const MAX_NAME: u64 = 16
 const MAX_CHAT: u64 = 120
 const CHAT_BURST: f64 = 4.0
+const CHATS_PER_SECOND: f64 = 1.0
+/// Orders are everything else a player can ask for in text: new rules, another team, removing somebody.
+const ORDER_BURST: f64 = 6.0
+const ORDERS_PER_SECOND: f64 = 0.5
+/// Bytes; anything longer can only be chat.
+const MAX_ORDER: u64 = 512
+/// Bytes; the page's are much shorter.
+const MAX_ID: u64 = 64
 /// Has to be the one in web/net.js, which gets newer whenever an old page would no longer work.
 /// Browsers and proxies can keep old scripts for hours.
-const VERSION: i64 = 12
+const VERSION: i64 = 13
 /// The page compares this text, reloads itself and shows it when it can't.
 const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 
@@ -20,7 +28,31 @@ const VERSION_MISMATCH: str = "version mismatch: hard-reload the page"
 const CHEATING: str = "removed: your aim looked automated"
 const BANNED: str = "you were removed for cheating: come back tomorrow"
 
-/// A slot of the match.
+const REMOVED: str = "the host removed you"
+
+/// How often a player may do something, which then reaches everybody.
+@derive(Copy)
+struct Allowance {
+    left: f64
+    burst: f64
+    per_second: f64
+    /// The server's tick of which `left` is.
+    tick: u64
+}
+
+fn Allowance.new(burst: f64, per_second: f64) -> Allowance { Allowance { left: burst, burst, per_second, tick: 0 } }
+
+/// Counts one; false if there were too many.
+fn Allowance.take(mut a: Allowance, tick: u64) -> bool {
+    let earned = (tick - a.tick).to_f64() / TICKS_PER_SECOND.to_f64() * a.per_second
+    a.left = std.f64.min(a.burst, a.left + earned)
+    a.tick = tick
+    if a.left < 1.0 { return false }
+    a.left -= 1.0
+    true
+}
+
+/// A slot of a match.
 pub struct Player {
     /// `None` while nobody plays here.
     pub conn: Option<u64>
@@ -29,13 +61,17 @@ pub struct Player {
     id: str
     pub input: Input
     pub watch: Watch
-    /// Chat messages they may send right now, as of the tick `chat_tick`.
-    chats: f64
-    chat_tick: u64
+    chats: Allowance
+    orders: Allowance
+    /// Counts up with everybody who joins the room.
+    number: u64
 }
 
 fn Player.nobody() -> Player {
-    Player { conn: .None, name: "", id: "", input: Input.new(), watch: Watch.new(), chats: CHAT_BURST, chat_tick: 0 }
+    Player {
+        conn: .None, name: "", id: "", input: Input.new(), watch: Watch.new(), number: 0
+        chats: Allowance.new(CHAT_BURST, CHATS_PER_SECOND), orders: Allowance.new(ORDER_BURST, ORDERS_PER_SECOND)
+    }
 }
 
 pub struct Server {
@@ -45,86 +81,87 @@ pub struct Server {
     pub now: u64
     dates: http.DateCache
     pub conns: Vec<Conn>
-    pub game: blood_fps.Match
-    /// By slot.
-    pub players: Vec<Player>
+    /// The public ones, then the private ones, used or not.
+    pub rooms: Vec<Room>
+    /// Since the server started; every match has its own count.
+    pub ticks: u64
+    seed: u32
+    /// How many private matches were ever made.
+    made: u32
     /// Oldest first.
     pub bans: std.VecDeque<Ban>
 }
 
 pub fn Server.new(web: str, seed: u32, now: u64) -> Server {
+    let rules = [if k == TEAMS_ROOM { blood_fps.TEAM_DEATHMATCH } else { blood_fps.FREE_FOR_ALL } for k in 0..PUBLIC_ROOMS + MAX_PRIVATE]
     Server {
         web: web.clone()
         now
         dates: http.DateCache.new()
         conns: [Conn.new() for i in 0..MAX_CONNS]
-        game: blood_fps.Match.new(seed)
-        players: [Player.nobody() for i in 0..blood_fps.MAX_PLAYERS]
+        rooms: [Room.new(seed.wrapping_add(k.to_u32()), rules[k]) for k in 0..rules.len()]
+        ticks: 0
+        seed: seed.wrapping_add(rules.len().to_u32())
+        made: 0
         bans: std.VecDeque.new()
     }
 }
 
 // Players
 
+/// As the page sends them, and not limited to what makes sense yet.
+@derive(std.Json, Copy)
+struct RulesMessage {
+    teams: bool
+    kills: i64
+    minutes: i64
+    friendly: bool
+    snipers: i64
+}
+
 @derive(std.Json)
 struct JoinMessage {
     name: str
     id: Option<str>
     version: Option<i64>
+    /// "ffa", "teams", "new" or the code of a private match.
+    @std.Json(rename: "match")
+    place: Option<str>
+    rules: Option<RulesMessage>
 }
 
+/// What players send later: one of these.
 @derive(std.Json)
-struct ChatMessage {
-    chat: str
+struct PlayerMessage {
+    chat: Option<str>
+    rules: Option<RulesMessage>
+    kick: Option<i64>
+    team: Option<i64>
 }
 
-fn Server.player_count(s: Server) -> u64 {
-    let count: u64 = 0
-    for p in s.players {
-        if p.conn is .Some(_) { count += 1 }
-    }
-    count
+fn RulesMessage.rules(m: RulesMessage) -> blood_fps.Rules {
+    let most = 0xffffffffi64
+    blood_fps.Rules {
+        teams: m.teams
+        kills: std.num.clamp(m.kills, 0, most).to_u32()
+        minutes: std.num.clamp(m.minutes, 0, most).to_u32()
+        friendly_fire: m.friendly
+        snipers: std.num.clamp(m.snipers, 0, most).to_u32()
+    }.limited()
 }
 
-fn Server.is_taken(s: Server, name: str) -> bool {
-    for p in s.players {
-        if p.conn is .Some(_) && p.name.lower() == name.lower() { return true }
-    }
-    false
-}
-
-fn Server.unique_name(s: Server, name: str) -> str {
-    let unique = name.clone()
-    let n: u64 = 2
-    while s.is_taken(unique) {
-        let suffix = " $n"
-        unique = "${cut(name, MAX_NAME - suffix.len())}$suffix"
-        n += 1
-    }
-    unique
-}
-
-/// Tells everybody who plays, and `joined` their own slot.
-fn Server.send_roster(mut s: Server, joined: Option<u64>) {
-    let roster = std.bytes.Bytes.new()
-    for slot in 0..s.players.len() {
-        if s.players[slot].conn is .Some(_) {
-            roster.push_str(if roster.is_empty() { "[" } else { "," })
-            roster.push_str("[$slot,")
-            std.json.push_str(mut roster, s.players[slot].name)
-            roster.push_str("]")
-        }
-    }
-    let list = roster.into_str_lossy()
-    for i in 0..s.conns.len() {
-        if s.conns[i].slot is .Some(slot) {
+/// Tells everybody in the room who plays, where and by which rules, and `joined` their own slot.
+fn Server.send_roster(mut s: Server, k: u64, joined: Option<u64>) {
+    let all = s.rooms[k].describe(k)
+    for slot in 0..s.rooms[k].players.len() {
+        if s.rooms[k].players[slot].conn is .Some(i) {
             let own = if joined == .Some(slot) { "\"slot\":$slot," } else { "" }
-            s.conns[i].send_text("{$own\"roster\":$list]}")
+            s.conns[i].send_text("{$own$all")
         }
     }
 }
 
-fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio } {
+fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio, std.sys.Random } {
     let .Ok(wanted) = try std.json.decode<JoinMessage>(std.bytes.to_str(bytes) ?? "") else {
         s.refuse(i, "bad message")
         return
@@ -133,7 +170,8 @@ fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio } {
         s.refuse(i, VERSION_MISMATCH)
         return
     }
-    if s.conns[i].visitor is .Some(ip) && s.is_banned(ip) {
+    let ip = s.conns[i].visitor
+    if ip is .Some(address) && s.is_banned(address) {
         s.refuse(i, BANNED)
         return
     }
@@ -143,102 +181,208 @@ fn Server.join(mut s: Server, i: u64, bytes: [u8]) needs { std.sys.Stdio } {
         return
     }
     let id = wanted.id ?? ""
-    // The same page again: its old connection is dead, even if nobody noticed yet.
-    for slot in 0..s.players.len() {
-        if !id.is_empty() && s.players[slot].id == id { s.kick(slot, "joined again") }
+    if id.len() > MAX_ID {
+        s.refuse(i, "bad message")
+        return
     }
-    let .Some(slot) = s.players.find_index({ p => p.conn is .None }) else {
+    // The same page again: its old connection is dead, even if nobody noticed yet.
+    if !id.is_empty() {
+        for k in 0..s.rooms.len() {
+            for slot in 0..s.rooms[k].players.len() {
+                if s.rooms[k].players[slot].id == id { s.kick(k, slot, "joined again") }
+            }
+        }
+    }
+    let place = (wanted.place ?? "ffa").trim().lower()
+    let found: Option<u64> = .None
+    if place == "ffa" {
+        found = .Some(FREE_FOR_ALL_ROOM)
+    } else if place == "teams" {
+        found = .Some(TEAMS_ROOM)
+    } else if place == "new" {
+        let rules = if wanted.rules is .Some(r) { r.rules() } else { blood_fps.FREE_FOR_ALL }
+        found = s.make_room(ip, rules)
+    } else {
+        found = s.find_code(place)
+    }
+    let .Some(k) = found else {
+        s.refuse(i, if place == "new" { "too many private matches" } else { "no such match" })
+        return
+    }
+    if s.rooms[k].was_removed(id, ip) {
+        s.refuse(i, REMOVED)
+        return
+    }
+    let .Some(slot) = s.rooms[k].players.find_index({ p => p.conn is .None }) else {
         s.refuse(i, "server full")
         return
     }
-    let unique = s.unique_name(name)
-    s.players[slot] = Player { conn: .Some(i), name: unique.clone(), id, chat_tick: s.game.ticks, ..Player.nobody() }
-    s.conns[i].slot = .Some(slot)
+    let unique = s.rooms[k].unique_name(name)
+    s.rooms[k].joined += 1
+    s.rooms[k].players[slot] = Player { conn: .Some(i), name: unique.clone(), id, number: s.rooms[k].joined, ..Player.nobody() }
+    s.rooms[k].players[slot].chats.tick = s.ticks
+    s.rooms[k].players[slot].orders.tick = s.ticks
+    if k >= PUBLIC_ROOMS && s.rooms[k].host is .None { s.rooms[k].host = .Some(slot) }
+    s.conns[i].seat = .Some(Seat { room: k, slot })
     s.conns[i].deadline = NEVER
-    s.game.join(slot)
-    log("$unique joined, ${s.player_count()} playing")
-    s.send_roster(.Some(slot))
+    s.rooms[k].game.join(slot)
+    log("$unique joined ${room_name(k)}, ${s.rooms[k].player_count()} playing")
+    s.send_roster(k, .Some(slot))
 }
 
-fn Server.leave(mut s: Server, slot: u64) needs { std.sys.Stdio } {
-    let .Some(i) = s.players[slot].conn else { return }
-    let p = std.mem.replace(mut s.players[slot], Player.nobody())
-    s.conns[i].slot = .None
-    s.game.leave(slot)
-    log("${p.name} left, ${s.player_count()} playing")
-    s.send_roster(.None)
+/// For the log, which never has the code.
+fn room_name(k: u64) -> str {
+    if k == FREE_FOR_ALL_ROOM { return "free-for-all" }
+    if k == TEAMS_ROOM { return "team deathmatch" }
+    "private match ${k - PUBLIC_ROOMS + 1}"
+}
+
+fn Server.leave(mut s: Server, k: u64, slot: u64) needs { std.sys.Stdio } {
+    let .Some(i) = s.rooms[k].players[slot].conn else { return }
+    let p = std.mem.replace(mut s.rooms[k].players[slot], Player.nobody())
+    s.conns[i].seat = .None
+    s.rooms[k].game.leave(slot)
+    s.rooms[k].empty_since = s.now
+    if s.rooms[k].host == .Some(slot) { s.rooms[k].host = s.rooms[k].eldest() }
+    log("${p.name} left ${room_name(k)}, ${s.rooms[k].player_count()} playing")
+    s.send_roster(k, .None)
 }
 
 fn Server.refuse(mut s: Server, i: u64, reason: str) { s.conns[i].close(s.now, CLOSE_GAME, reason) }
 
-fn Server.kick(mut s: Server, slot: u64, reason: str) needs { std.sys.Stdio } {
-    let .Some(i) = s.players[slot].conn else { return }
-    s.leave(slot)
+fn Server.kick(mut s: Server, k: u64, slot: u64, reason: str) needs { std.sys.Stdio } {
+    let .Some(i) = s.rooms[k].players[slot].conn else { return }
+    s.leave(k, slot)
     s.refuse(i, reason)
 }
 
 pub fn Server.kick_all(mut s: Server, reason: str) needs { std.sys.Stdio } {
-    for slot in 0..s.players.len() { s.kick(slot, reason) }
+    for k in 0..s.rooms.len() {
+        for slot in 0..s.rooms[k].players.len() { s.kick(k, slot, reason) }
+    }
 }
 
-/// Counts one chat message; false if there were too many.
-fn Player.may_chat(mut p: Player, tick: u64) -> bool {
-    p.chats = std.f64.min(CHAT_BURST, p.chats + (tick - p.chat_tick).to_f64() / TICKS_PER_SECOND.to_f64())
-    p.chat_tick = tick
-    if p.chats < 1.0 { return false }
-    p.chats -= 1.0
+/// Takes a text message of a player; false if it is malformed. What they may not do is ignored.
+fn Server.hear(mut s: Server, seat: Seat, bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    let Seat { room: k, slot } = seat
+    // Long ones are counted before they are read, which is most of the work.
+    let is_long = bytes.len() > MAX_ORDER
+    if is_long && !s.rooms[k].players[slot].chats.take(s.ticks) { return true }
+    let .Ok(said) = try std.json.decode<PlayerMessage>(std.bytes.to_str(bytes) ?? "") else { return false }
+    if said.chat is .Some(text) {
+        if is_long || s.rooms[k].players[slot].chats.take(s.ticks) { s.chat(seat, text) }
+        return true
+    }
+    if is_long { return false }
+    if !s.rooms[k].players[slot].orders.take(s.ticks) { return true }
+    let is_host = s.rooms[k].host == .Some(slot)
+    if said.rules is .Some(wanted) {
+        if is_host {
+            s.rooms[k].game.set_rules(wanted.rules())
+            s.send_roster(k, .None)
+        }
+        return true
+    }
+    if said.kick is .Some(n) {
+        if n < 0 || n >= blood_fps.MAX_PLAYERS.to_i64() { return false }
+        if is_host && n != slot.to_i64() { s.remove(k, n.to_u64()) }
+        return true
+    }
+    let .Some(team) = said.team else { return false }
+    if team != 0 && team != 1 { return false }
+    s.change_team(seat, team.to_i32())
     true
 }
 
-/// Passes a chat message on; false if it is malformed.
-fn Server.chat(mut s: Server, slot: u64, bytes: [u8]) -> bool {
-    if !s.players[slot].may_chat(s.game.ticks) { return true }
-    let .Ok(said) = try std.json.decode<ChatMessage>(std.bytes.to_str(bytes) ?? "") else { return false }
-    let text = clean(said.chat, MAX_CHAT)
-    if text.is_empty() { return true }
+fn Server.change_team(mut s: Server, seat: Seat, team: i32) {
+    let Seat { room: k, slot } = seat
+    if !s.rooms[k].game.rules.teams || s.rooms[k].game.teams[slot] == team { return }
+    if k < PUBLIC_ROOMS && s.rooms[k].would_tip(slot, team) { return }
+    s.rooms[k].game.set_team(slot, team)
+    // Only once a tick: many at once would fill everybody's outbox.
+    s.rooms[k].has_moved = true
+}
+
+/// The host wants this player gone, and not back.
+fn Server.remove(mut s: Server, k: u64, slot: u64) needs { std.sys.Stdio } {
+    let .Some(i) = s.rooms[k].players[slot].conn else { return }
+    let ip = s.conns[i].visitor
+    // Friends in one home have the same address: then it says nothing about who this was.
+    for other in 0..s.rooms[k].players.len() {
+        if other != slot && s.rooms[k].players[other].conn is .Some(j) && s.conns[j].visitor == ip { ip = .None }
+    }
+    let id = s.rooms[k].players[slot].id.clone()
+    s.rooms[k].remember_removed(id, ip)
+    s.kick(k, slot, REMOVED)
+}
+
+/// Passes a chat message on to the room.
+fn Server.chat(mut s: Server, seat: Seat, said: str) {
+    let text = clean(said, MAX_CHAT)
+    if text.is_empty() { return }
     let echo = std.bytes.Bytes.new()
     echo.push_str("{\"chat\":")
     std.json.push_str(mut echo, text)
-    echo.push_str(",\"slot\":$slot}")
-    for i in 0..s.conns.len() {
-        if s.conns[i].slot is .Some(_) && !s.conns[i].is_slow() { s.conns[i].send(http.WS_OPCODE_TEXT, echo) }
+    echo.push_str(",\"slot\":${seat.slot}}")
+    for p in s.rooms[seat.room].players {
+        if p.conn is .Some(i) && !s.conns[i].is_slow() { s.conns[i].send(http.WS_OPCODE_TEXT, echo) }
     }
-    true
 }
 
 fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 
-// The match
+// The matches
 
 pub fn Server.tick(mut s: Server) needs { std.sys.Stdio } {
-    let ticks = s.game.ticks
-    for slot in 0..s.players.len() {
-        if s.players[slot].conn is .None { continue }
-        for step in s.players[slot].input.tick(ticks % TICKS_PER_SECOND == 0) {
-            let shot = s.game.input(slot, step.keys, step.yaw, step.pitch, step.shown)
-            s.players[slot].watch.see(s.game.players[slot], step, shot)
-        }
-        if s.players[slot].watch.verdict() is .Some(why) {
-            log("${s.players[slot].name} is removed for cheating: $why")
-            if s.players[slot].conn is .Some(i) && s.conns[i].visitor is .Some(ip) { s.ban(ip, s.players[slot].name) }
-            s.kick(slot, CHEATING)
-            continue
-        }
-        if s.players[slot].input.silent > IDLE_TICKS { s.kick(slot, "you were away too long") }
+    for k in 0..s.rooms.len() {
+        // An empty private match stands still until somebody is back.
+        if k < PUBLIC_ROOMS || s.rooms[k].player_count() > 0 { s.tick_room(k) }
     }
-    s.game.tick()
-    if s.game.ticks % TICKS_PER_SNAPSHOT == 0 { s.broadcast() }
+    s.ticks += 1
 }
 
-fn Server.broadcast(mut s: Server) {
+fn Server.tick_room(mut s: Server, k: u64) needs { std.sys.Stdio } {
+    let new_second = s.rooms[k].game.ticks % TICKS_PER_SECOND == 0
+    for slot in 0..s.rooms[k].players.len() {
+        if s.rooms[k].players[slot].conn is .None { continue }
+        s.rooms[k].play(slot, new_second)
+        if s.rooms[k].players[slot].watch.verdict() is .Some(why) {
+            log("${s.rooms[k].players[slot].name} is removed for cheating: $why")
+            if s.rooms[k].players[slot].conn is .Some(i) && s.conns[i].visitor is .Some(ip) {
+                s.ban(ip, s.rooms[k].players[slot].name)
+            }
+            s.kick(k, slot, CHEATING)
+            continue
+        }
+        if s.rooms[k].players[slot].input.silent > IDLE_TICKS { s.kick(k, slot, "you were away too long") }
+    }
+    if s.rooms[k].has_moved {
+        s.rooms[k].has_moved = false
+        s.send_roster(k, .None)
+    }
+    s.rooms[k].game.tick()
+    if s.rooms[k].game.started != s.rooms[k].started { s.restarted(k) }
+    if s.rooms[k].game.ticks % TICKS_PER_SNAPSHOT == 0 { s.broadcast(k) }
+}
+
+/// Strangers get even teams for the next match; friends keep the ones they chose.
+fn Server.restarted(mut s: Server, k: u64) {
+    s.rooms[k].started = s.rooms[k].game.started
+    if k != TEAMS_ROOM { return }
+    let before = s.rooms[k].game.teams
+    s.rooms[k].game.balance()
+    if s.rooms[k].game.teams != before { s.send_roster(k, .None) }
+}
+
+fn Server.broadcast(mut s: Server, k: u64) {
     let world = std.bytes.Bytes.new()
-    put_world(mut world, s.game)
-    s.game.event_count = 0
+    put_world(mut world, s.rooms[k].game)
+    s.rooms[k].game.event_count = 0
     let snapshot = std.bytes.Bytes.new()
-    for slot in 0..s.players.len() {
-        if s.players[slot].conn is .Some(i) && !s.conns[i].is_slow() {
+    for slot in 0..s.rooms[k].players.len() {
+        if s.rooms[k].players[slot].conn is .Some(i) && !s.conns[i].is_slow() {
             snapshot.clear()
-            put_own(mut snapshot, s.game.ticks, s.players[slot].input.handled, s.game.players[slot])
+            put_own(mut snapshot, s.rooms[k].game.ticks, s.rooms[k].players[slot].input.handled, s.rooms[k].game.players[slot])
             snapshot.push_bytes(world)
             s.conns[i].send(http.WS_OPCODE_BINARY, snapshot)
         }
@@ -267,7 +411,7 @@ pub fn Server.open(mut s: Server, i: u64) { s.conns[i] = Conn.open(s.now) }
 
 /// The connection is gone.
 pub fn Server.closed(mut s: Server, i: u64) needs { std.sys.Stdio } {
-    if s.conns[i].slot is .Some(slot) { s.leave(slot) }
+    if s.conns[i].seat is .Some(seat) { s.leave(seat.room, seat.slot) }
     s.conns[i] = Conn.new()
 }
 
@@ -281,7 +425,7 @@ pub fn Server.is_over(mut s: Server, i: u64) -> bool {
 }
 
 /// Handles what is in the inbox: of HTTP one request at a time, once the last answer is out.
-pub fn Server.received(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn Server.received(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     if s.conns[i].stage == .Http && s.conns[i].outbox.is_empty() {
         let date = s.dates.header(std.sys.Clock.wall())
         if s.conns[i].next_request(s.now, date) is .Some(request) { s.answer(i, request, date) }
@@ -290,9 +434,13 @@ pub fn Server.received(mut s: Server, i: u64) needs { std.sys.Fs, std.sys.Clock,
     if s.conns[i].stage == .Closing { s.conns[i].inbox.clear() }
 }
 
-fn Server.handle(mut s: Server, i: u64, message: Message) needs { std.sys.Stdio } {
-    let ok = if s.conns[i].slot is .Some(slot) {
-        if message.is_text { s.chat(slot, message.bytes) } else { s.players[slot].input.receive(message.bytes, s.game.ticks) }
+fn Server.handle(mut s: Server, i: u64, message: Message) needs { std.sys.Stdio, std.sys.Random } {
+    let ok = if s.conns[i].seat is .Some(seat) {
+        if message.is_text {
+            s.hear(seat, message.bytes)
+        } else {
+            s.rooms[seat.room].players[seat.slot].input.receive(message.bytes, s.rooms[seat.room].game.ticks)
+        }
     } else {
         if message.is_text { s.join(i, message.bytes) }
         message.is_text

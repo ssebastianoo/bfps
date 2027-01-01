@@ -1,12 +1,12 @@
 /// The native game server. `server [port] [--host [address]]` listens on 127.0.0.1, port 8080 unless told
 /// otherwise. `--host` alone listens on every address of this machine.
 ///
-/// One thread does everything: it owns the match, waits for the sockets until the next tick is due, and
+/// One thread does everything: it owns the matches, waits for the sockets until the next tick is due, and
 /// never blocks on one. A client that doesn't read only fills its own outbox.
 namespace server
 
 const TICK: u64 = 16666667
-/// Behind by more than this (the machine slept), the match goes on from now instead of catching up.
+/// Behind by more than this (the machine slept), the matches go on from now instead of catching up.
 const MAX_BEHIND: u64 = 15 * TICK
 const LISTENER: u64 = 0xffffffff
 const READ_BYTES: u64 = 16384
@@ -100,7 +100,7 @@ fn serve(web: str, address: std.sys.SocketAddr)
     result?
 }
 
-/// Runs the match until a signal ends it.
+/// Runs the matches until a signal ends it.
 fn run(mut s: Server, mut net: Net, signals: std.sys.SignalWatcher)
     needs { std.sys.Host, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let next = s.now
@@ -109,7 +109,7 @@ fn run(mut s: Server, mut net: Net, signals: std.sys.SignalWatcher)
         if s.now > next + MAX_BEHIND { next = s.now }
         if next <= s.now {
             if std.sys.Signals.try_recv(signals)? is .Some(_) { break }
-            if s.game.ticks % TICKS_PER_SECOND == 0 { s.check_unban() }
+            if s.ticks % TICKS_PER_SECOND == 0 { s.check_unban() }
             for i in 0..net.fds.len() {
                 if net.fds[i] >= 0 && s.is_over(i) { net.hang_up(mut s, i) }
             }

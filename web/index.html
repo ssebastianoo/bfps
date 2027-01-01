@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="A small multiplayer first-person shooter written in Blood.">
+<meta name="description" content="A small multiplayer first-person shooter written in Blood. Free-for-all, team deathmatch and private matches.">
 <meta name="theme-color" content="#0a0a0a">
 <title>BFPS</title>
 <!-- Link previews. Other sites read these, so the addresses have to be whole. -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="BFPS">
 <meta property="og:title" content="BFPS">
-<meta property="og:description" content="a free-for-all in the dark, for up to 50 players. play in the browser.">
+<meta property="og:description" content="a free-for-all in the dark, for up to 50 players. or in teams, or just with your friends. play in the browser.">
 <meta property="og:url" content="https://bfps.gir8.it/">
 <meta property="og:image" content="https://bfps.gir8.it/social.jpg">
 <meta property="og:image:type" content="image/jpeg">
@@ -46,6 +46,11 @@
     <g id="cycle" hidden><circle class="track" r="13"/><circle class="fill" r="13" pathLength="1" transform="rotate(-90)"/></g>
     <path id="marker" d="M-12-12-6-6M12-12 6-6M-12 12-6 6M12 12 6 6"/>
   </svg>
+  <p id="match" hidden><span id="match-own" class="stamp"></span> <span class="limits"><b id="match-clock"></b> <span id="match-limit"></span></span> <span id="match-rival"></span></p>
+  <div id="over" hidden>
+    <p id="winner"></p>
+    <p class="back">next match in <b id="next"></b></p>
+  </div>
   <p id="reloading" hidden>reloading</p>
   <p id="toast" hidden></p>
   <p id="get-off" hidden><span class="stamp">get off here</span></p>
@@ -60,7 +65,7 @@
       <ol id="messages"></ol>
       <input id="message" maxlength="120" placeholder="message" aria-label="message" autocomplete="off" hidden>
     </div>
-    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <span id="sniper-left" hidden>sniper <b id="sniper">0</b></span> <span id="plane-left" hidden>plane <b id="plane">0</b> jump to get out</span> <b id="kills">0</b> kills <b id="deaths">0</b> deaths <span id="muted" hidden>muted</span></p>
+    <p class="score"><b id="health">0</b> health <b id="ammo">0</b> bullets <span id="sniper-left" hidden>sniper <b id="sniper">0</b></span> <span id="plane-left" hidden>plane <b id="plane">0</b> jump to get out</span> <b id="kills">0</b> kills <span id="deaths-part"><b id="deaths">0</b> deaths</span> <span id="muted" hidden>muted</span></p>
   </div>
   <div id="touch">
     <div id="stick" hidden><i id="knob"></i></div>
@@ -84,7 +89,7 @@
 
     <section class="page" data-page="home">
       <p id="lead">
-        a <span class="stamp">free-for-all</span> in an open arena.<br>
+        a <span class="stamp">shooter</span> in an open arena: everyone for themselves, or in two teams.<br>
         <span class="stamp">five hits</span> to the body kill. aim for the head, and get close.<br>
         three seconds later you are back, and safe for two more.<br>
         burst a <span class="stamp">red drop</span> for 30 health, kill for 10.<br>
@@ -92,16 +97,58 @@
       </p>
       <p id="paused" hidden>paused. <span>the game goes on without you, and you can still be shot.</span></p>
       <form id="join">
+        <div id="modes" role="group" aria-label="match">
+          <button type="button" class="choice stamp" data-value="ffa" aria-pressed="true">free-for-all</button>
+          <button type="button" class="choice" data-value="teams" aria-pressed="false">team deathmatch</button>
+          <button type="button" class="choice" id="mode-private" hidden></button>
+        </div>
         <label id="name-field" hidden>name <input id="name" maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
         <button id="play" class="stamp" disabled>loading</button>
       </form>
       <p id="error" role="alert" hidden></p>
       <p id="sideways">turn your phone sideways to see more.</p>
       <nav id="items" aria-label="menu">
+        <button type="button" class="item" data-open="private">private match</button>
+        <button type="button" class="item" data-open="match">match</button>
         <button type="button" class="item" data-open="scores" hidden>scores</button>
         <button type="button" class="item" data-open="settings">settings</button>
         <button type="button" class="item" data-open="controls">controls</button>
       </nav>
+    </section>
+
+    <section class="page" data-page="private" hidden>
+      <header><button type="button" class="return">back</button><h2>private match</h2></header>
+      <form id="by-code">
+        <label>code <input id="code" placeholder="or link" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
+        <button class="go stamp">join</button>
+      </form>
+      <p id="code-error" role="alert" hidden>a code is 6 letters and numbers, without i, l, o, 0 and 1.</p>
+      <h3>or make one</h3>
+      <dl id="new-rules" class="rows rules"></dl>
+      <p class="note">you get a link to send to others.</p>
+      <button type="button" id="create" class="go stamp">create</button>
+    </section>
+
+    <section class="page" data-page="match" hidden>
+      <header><button type="button" class="return">back</button><h2>match</h2></header>
+      <dl class="rows">
+        <div><dt>mode</dt><dd id="match-mode"></dd></div>
+        <div id="rules-row"><dt>rules</dt><dd id="match-rules"></dd></div>
+        <div class="private-only"><dt>host</dt><dd><bdi id="match-host"></bdi></dd></div>
+        <div class="private-only"><dt>code</dt><dd><span id="match-code" class="copied"></span><button type="button" id="copy-code" class="choice copy" aria-label="copy the code">copy</button></dd></div>
+        <div class="private-only"><dt>link</dt><dd><span id="match-link" class="copied"></span><button type="button" id="copy-link" class="choice copy" aria-label="copy the link">copy</button></dd></div>
+        <div id="team-row"><dt>team</dt><dd id="teams" class="choices"><span id="uneven" hidden>the teams would be uneven</span></dd></div>
+      </dl>
+      <button type="button" id="leave" class="item">leave match</button>
+      <div id="hosting" hidden>
+        <h3>rules</h3>
+        <dl id="host-rules" class="rows rules"></dl>
+        <p class="note">new rules restart the match for everybody.</p>
+        <button type="button" id="apply" class="go stamp" aria-disabled="true">apply and restart</button>
+        <h3>players</h3>
+        <p id="alone" class="note">nobody else is here. send them the link.</p>
+        <ul id="match-players"></ul>
+      </div>
     </section>
 
     <section class="page" data-page="scores" hidden>
@@ -116,7 +163,7 @@
 
     <section class="page" data-page="settings" hidden>
       <header><button type="button" class="return">back</button><h2>settings</h2></header>
-      <dl id="settings">
+      <dl id="settings" class="rows">
         <div><dt><label for="volume">volume</label></dt><dd><input id="volume" type="range" min="0" max="100" step="5"><output></output></dd></div>
         <div><dt>sound</dt><dd><button type="button" id="mute" class="choice">mute</button></dd></div>
         <div><dt><label for="sensitivity">sensitivity</label></dt><dd><input id="sensitivity" type="range" min="0.2" max="3" step="0.05"><output></output></dd></div>

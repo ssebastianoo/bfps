@@ -1,0 +1,238 @@
+/// Rooms: one match each, with its own players, rules and host. Two are public and always there; the others
+/// are private, and whoever knows the code gets in.
+namespace server
+
+/// The rooms everybody finds, by their place in `Server.rooms`. All after them are private.
+const FREE_FOR_ALL_ROOM: u64 = 0
+const TEAMS_ROOM: u64 = 1
+const PUBLIC_ROOMS: u64 = 2
+const MAX_PRIVATE: u64 = 16
+/// How many matches one address can have made that are still played, so that nobody takes them all.
+const MAX_MADE: u64 = 4
+/// How long an empty private match can be got back into.
+const KEEP_EMPTY: u64 = 60 * SECOND
+/// Nothing that looks like something else, in any font.
+const CODE_LETTERS: str = "abcdefghjkmnpqrstuvwxyz23456789"
+const CODE_LENGTH: u64 = 6
+/// `CODE_LETTERS.len()` to the power of `CODE_LENGTH`.
+const CODES: u64 = 887503681
+/// Of how many a room remembers that the host removed them; then the oldest is forgotten.
+const MAX_REMOVED: u64 = 100
+
+/// Where a connection plays: a slot of the match in a room.
+@derive(Copy, std.Eq)
+pub struct Seat {
+    pub room: u64
+    pub slot: u64
+}
+
+/// Whom the host removed.
+struct Removed {
+    id: str
+    ip: Option<std.sys.IpAddr>
+}
+
+pub struct Room {
+    /// "" for the public rooms, and for a private one that nobody has used yet.
+    code: str
+    pub game: blood_fps.Match
+    /// By slot.
+    pub players: Vec<Player>
+    /// The slot of who may change the rules and remove players; never anybody in a public room.
+    pub host: Option<u64>
+    /// Who made it, if that is known.
+    maker: Option<std.sys.IpAddr>
+    removed: std.VecDeque<Removed>
+    /// How many ever joined: who has the lowest number has been here longest.
+    joined: u64
+    /// When the last player left. Says nothing while there is one.
+    empty_since: u64
+    /// What `game.started` was, to notice that the match restarted.
+    started: u64
+    /// Whether somebody changed teams since the last tick, which everybody still has to be told.
+    has_moved: bool
+}
+
+pub fn Room.new(seed: u32, rules: blood_fps.Rules) -> Room {
+    Room {
+        code: ""
+        game: blood_fps.Match.with_rules(seed, rules)
+        players: [Player.nobody() for i in 0..blood_fps.MAX_PLAYERS]
+        host: .None
+        maker: .None
+        removed: std.VecDeque.new()
+        joined: 0
+        empty_since: 0
+        started: 0
+        has_moved: false
+    }
+}
+
+pub fn Room.player_count(r: Room) -> u64 {
+    let count: u64 = 0
+    for p in r.players {
+        if p.conn is .Some(_) { count += 1 }
+    }
+    count
+}
+
+fn Room.is_taken(r: Room, name: str) -> bool {
+    for p in r.players {
+        if p.conn is .Some(_) && p.name.lower() == name.lower() { return true }
+    }
+    false
+}
+
+fn Room.unique_name(r: Room, name: str) -> str {
+    let unique = name.clone()
+    let n: u64 = 2
+    while r.is_taken(unique) {
+        let suffix = " $n"
+        unique = "${cut(name, MAX_NAME - suffix.len())}$suffix"
+        n += 1
+    }
+    unique
+}
+
+/// Who has played here the longest.
+fn Room.eldest(r: Room) -> Option<u64> {
+    let eldest: Option<u64> = .None
+    let first = NEVER
+    for slot in 0..r.players.len() {
+        if r.players[slot].conn is .Some(_) && r.players[slot].number < first {
+            eldest = .Some(slot)
+            first = r.players[slot].number
+        }
+    }
+    eldest
+}
+
+fn Room.was_removed(r: Room, id: str, ip: Option<std.sys.IpAddr>) -> bool {
+    for i in 0..r.removed.len() {
+        if r.removed.get(i) is .Some(who) {
+            if !id.is_empty() && who.id == id { return true }
+            if ip is .Some(_) && who.ip == ip { return true }
+        }
+    }
+    false
+}
+
+fn Room.remember_removed(mut r: Room, id: str, ip: Option<std.sys.IpAddr>) {
+    if r.removed.len() >= MAX_REMOVED { r.removed.pop_front() }
+    r.removed.push_back(Removed { id: id.clone(), ip })
+}
+
+/// Whether `slot` moving to `team` would leave it more than one bigger than the other.
+fn Room.would_tip(r: Room, slot: u64, team: i32) -> bool {
+    let there: u64 = 1
+    let others: u64 = 0
+    for i in 0..r.players.len() {
+        if i != slot && r.players[i].conn is .Some(_) {
+            if r.game.teams[i] == team { there += 1 } else { others += 1 }
+        }
+    }
+    there > others + 1
+}
+
+/// Runs the steps a player has for this tick.
+fn Room.play(mut r: Room, slot: u64, new_second: bool) {
+    for step in r.players[slot].input.tick(new_second) {
+        let shot = r.game.input(slot, step.keys, step.yaw, step.pitch, step.shown)
+        r.players[slot].watch.see(r.game.players[slot], step, shot)
+    }
+}
+
+/// What everybody in the room is told about it, without the "{" in front.
+fn Room.describe(r: Room, place: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let mode = if place == FREE_FOR_ALL_ROOM { "ffa" } else if place == TEAMS_ROOM { "teams" } else { "private" }
+    let host = if r.host is .Some(slot) { slot.to_i64() } else { -1 }
+    let rules = r.game.rules
+    out.push_str("\"match\":{\"code\":\"${r.code}\",\"mode\":\"$mode\",\"host\":$host,\"rules\":{\"teams\":${rules.teams},")
+    out.push_str("\"kills\":${rules.kills},\"minutes\":${rules.minutes},\"friendly\":${rules.friendly_fire},")
+    out.push_str("\"snipers\":${rules.snipers}}},\"roster\":[")
+    let is_first = true
+    for slot in 0..r.players.len() {
+        if r.players[slot].conn is .None { continue }
+        out.push_str(if is_first { "[$slot," } else { ",[$slot," })
+        is_first = false
+        std.json.push_str(mut out, r.players[slot].name)
+        out.push_str(",${r.game.teams[slot]}]")
+    }
+    out.push_str("]}")
+    out.into_str_lossy()
+}
+
+fn code_of(number: u64) -> str {
+    let code = ""
+    let rest = number
+    for i in 0..CODE_LENGTH {
+        let at = rest % CODE_LETTERS.len()
+        code.push(CODE_LETTERS[at..at + 1])
+        rest = rest / CODE_LETTERS.len()
+    }
+    code
+}
+
+/// The private room with this code, unless it has been empty for too long.
+fn Server.find_code(s: Server, code: str) -> Option<u64> {
+    if code.is_empty() { return .None }
+    for k in PUBLIC_ROOMS..s.rooms.len() {
+        if s.rooms[k].code == code {
+            let is_kept = s.now < s.rooms[k].empty_since + KEEP_EMPTY
+            return if is_kept || s.rooms[k].player_count() > 0 { .Some(k) } else { .None }
+        }
+    }
+    .None
+}
+
+/// A code nobody has; `None` if the system has no randomness to give.
+fn Server.new_code(s: Server) -> Option<str> needs { std.sys.Random } {
+    let .Ok(number) = try std.rand.below(CODES) else { return .None }
+    // Taken is so rare that the one next to it gives nothing away.
+    while s.has_code(code_of(number)) { number = (number + 1) % CODES }
+    .Some(code_of(number))
+}
+
+fn Server.has_code(s: Server, code: str) -> bool {
+    for r in s.rooms {
+        if r.code == code { return true }
+    }
+    false
+}
+
+/// Where a new private match can go: a place that is free, or else the one that has been empty the longest.
+/// Of those that are still kept, the ones `maker` left behind go first, so that making matches over and over
+/// takes them from nobody else.
+fn Server.find_empty(s: Server, maker: Option<std.sys.IpAddr>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let soonest = NEVER
+    for k in PUBLIC_ROOMS..s.rooms.len() {
+        if s.rooms[k].player_count() > 0 { continue }
+        let is_free = s.rooms[k].code.is_empty() || s.now >= s.rooms[k].empty_since + KEEP_EMPTY
+        if is_free { return .Some(k) }
+        let is_own = maker is .Some(_) && s.rooms[k].maker == maker
+        let since = if is_own { s.rooms[k].empty_since } else { s.rooms[k].empty_since + KEEP_EMPTY }
+        if since < soonest {
+            best = .Some(k)
+            soonest = since
+        }
+    }
+    best
+}
+
+/// Makes a private match and returns its room; `None` if there are too many.
+fn Server.make_room(mut s: Server, maker: Option<std.sys.IpAddr>, rules: blood_fps.Rules) -> Option<u64>
+    needs { std.sys.Random } {
+    let made: u64 = 0
+    for r in s.rooms {
+        if maker is .Some(_) && r.maker == maker && r.player_count() > 0 { made += 1 }
+    }
+    if made >= MAX_MADE { return .None }
+    let .Some(k) = s.find_empty(maker) else { return .None }
+    let .Some(code) = s.new_code() else { return .None }
+    s.made += 1
+    // Nobody has a seat in an empty room, so the old one can go as it is.
+    s.rooms[k] = Room { code, maker, empty_since: s.now, ..Room.new(s.seed.wrapping_add(s.made), rules) }
+    .Some(k)
+}

@@ -14,16 +14,27 @@
 //   4 pickups (7 bytes): i16 position on the ground x3, u8 present
 //   u8 whether the plane is in the hangar
 //   4 x u32: the train's Rush in src/train.blood
+//   u8 whether the match is over, i8 winner (a team, or a slot without teams; -1 nobody), u16 score of each team x2,
+//   u16 seconds left (65535 without a limit; when it is over, until the next one starts)
 //   u8 count, then per event (19 bytes): u8 kind, f32 position x3, i8 normal x3, i8 target, i8 shooter, i8 victim
-// Text is JSON: { name, id, version } to join; { slot?, roster: [[slot, name]] } on every join and leave;
-// { chat: text } from a client and { chat: text, slot } to everyone.
+// Text is JSON. From a client:
+//   { name, id, version, match?, rules? } to join: match is "ffa" (also without it), "teams", "new" for a private match
+//     with these rules, or the code of one
+//   { chat: text }; { team: 0 | 1 } to change sides; from the host of a private match also { rules } and { kick: slot }
+//   rules are { teams: bool, kills, minutes (0 is no limit), friendly: bool, snipers: 0 none | 1 lying around | 2 everybody }
+// From the server, to everyone in the match:
+//   { slot?, match: { code ("" in public ones), mode: "ffa" | "teams" | "private", host: slot or -1, rules },
+//     roster: [[slot, name, team or -1]] } whenever any of it changes; slot only for who just joined
+//   { chat: text, slot }
 // The server refuses and kicks by closing with a readable reason.
 
 /** Has to be the one in server/server.blood. Raise both whenever an old page would no longer work. */
-export const VERSION = 12
+export const VERSION = 13
 /** The server's reason for refusing another version. */
 export const VERSION_MISMATCH = 'version mismatch: hard-reload the page'
 export const PLAYERS = 50
+/** By the number the server gives a team; -1 is none. */
+export const TEAMS = [{ name: 'blue', color: '#4aa3ff' }, { name: 'orange', color: '#ff9a3c' }]
 export const PLAYER_FLOATS = 22
 export const TARGETS = 10
 export const TARGET_FLOATS = 8
@@ -52,6 +63,8 @@ const STEP = 1 / TICKS_PER_SECOND
 const JUMP = 16
 const FIRE = 64
 const RELOAD = 256
+/** The kind of the event when someone appears. */
+export const SPAWN = 8
 /** In my record: where the front of the train was in the last step. */
 const TRAIN = 20
 /** Seconds of flight left, more than 0 in the plane. */
@@ -78,8 +91,10 @@ const STAIR_SMOOTHING = 20
 const STEP_HEIGHT = 0.35
 const JOIN_MS = 8000
 const SILENCE_SECONDS = 5
+const ID_KEY = 'blood-fps-id'
 /** UTF-16 units; the server cuts to 120 visible characters. */
 const MAX_CHAT = 1320
+const NO_LIMIT = 65535
 
 function decode(buffer) {
   const data = new DataView(buffer)
@@ -114,13 +129,15 @@ function decode(buffer) {
   for (let i = 0; i < PICKUPS; i++) pickups.set([metres(), metres(), metres(), u8()], i * PICKUP_FLOATS)
   const plane = u8() === 1
   const rush = [u32(), u32(), u32(), u32()]
+  const score = { over: u8() === 1, winner: i8(), scores: [u16(), u16()], left: u16() }
+  if (score.left === NO_LIMIT) score.left = -1
   const events = []
   for (let count = u8(); count > 0; count--) {
     events.push(Float32Array.of(
       u8(), f32(), f32(), f32(), i8() / SCALE.normal, i8() / SCALE.normal, i8() / SCALE.normal, i8(), i8(), i8(), 0,
     ))
   }
-  return { tick, handled, me, players, targets, pickups, plane, rush, events }
+  return { tick, handled, me, players, targets, pickups, plane, rush, score, events }
 }
 
 const lerp = (a, b, t) => a + (b - a) * t
@@ -156,11 +173,16 @@ export function createSession(game) {
   const targetsAt = alloc(TARGETS * TARGET_FLOATS * 4)
   const eventAt = alloc(EVENT_FLOATS * 4)
 
-  // Lets the server drop this page's old connection when it rejoins.
-  const id = Math.random().toString(36).slice(2)
+  // Lets the server drop this tab's old connection when it rejoins. Kept over a reload, which would else undo being removed.
+  let id = Math.random().toString(36).slice(2)
+  try {
+    id = sessionStorage.getItem(ID_KEY) || id
+    sessionStorage.setItem(ID_KEY, id)
+  } catch {} // then it is a new one each time
   let socket = null
   let orbit = 0
   let slot, roster, rosterKey
+  let match, teams // what the server said about the match, and everybody's team by slot
   let snapshots, corrected // the snapshot my prediction last started from
   let clock, shownTick // server tick minus local time, and the tick the others are shown at
   let silence
@@ -168,6 +190,7 @@ export function createSession(game) {
   let aboard, shown // whether the train carries me, and where I was drawn last
   let stair // how far the eye still is from where the feet's last steps on stairs put it
   let yaw, pitch
+  let born // where I look after a respawn the prediction does not know of yet
   let pending, stepsSent // steps the server has not handled yet
   let time, latched
   let gone // bodies I killed that the delayed world still shows alive: index -> tick of their death
@@ -176,6 +199,8 @@ export function createSession(game) {
     slot = -1
     roster = []
     rosterKey = ''
+    match = null
+    teams = new Int8Array(PLAYERS).fill(-1)
     snapshots = []
     corrected = null
     clock = null
@@ -188,6 +213,7 @@ export function createSession(game) {
     shown = [NaN, NaN, NaN]
     stair = 0
     yaw = pitch = 0
+    born = null
     pending = []
     stepsSent = 0
     time = 0
@@ -205,6 +231,8 @@ export function createSession(game) {
     aboard = game.fps_aboard(fighter) === 1
   }
 
+  const tellMatch = () => session.onMatch({ ...match, slot, isHost: match.host === slot })
+
   function receive(data) {
     silence = 0
     if (typeof data === 'string') {
@@ -216,10 +244,19 @@ export function createSession(game) {
       }
       slot = message.slot ?? slot
       roster = message.roster
+      match = message.match
+      teams = new Int8Array(PLAYERS).fill(-1)
+      for (const [owner, , team] of roster) teams[owner] = team
+      if (snapshots.length) tellMatch()
       return
     }
     const snapshot = decode(data)
+    for (const [kind, x, , z, , , , , , victim] of snapshot.events) {
+      // Like Match.spawn. My record may not have this look any more: steps on their way had the old one.
+      if (kind === SPAWN && victim === slot) born = Math.atan2(x, z)
+    }
     snapshots.push(snapshot)
+    if (snapshots.length === 1) tellMatch() // only now it has worked
     if (snapshots.length > MAX_SNAPSHOTS) snapshots.shift()
     // The average arrival sets the clock; late packets hardly move it.
     const sample = snapshot.tick - localTicks()
@@ -227,15 +264,20 @@ export function createSession(game) {
     else clock += (sample - clock) * 0.03
   }
 
-  function leave(message) {
+  /** By choice: nobody is told. */
+  function leave() {
     const old = socket
     socket = null
-    old.close()
+    old?.close()
     reset()
+  }
+
+  function lose(message) {
+    leave()
     session.onLeave(message)
   }
 
-  function join(name) {
+  function join(name, match = 'ffa', rules) {
     socket?.close()
     reset()
     return new Promise((resolve, reject) => {
@@ -244,7 +286,7 @@ export function createSession(game) {
       ws.binaryType = 'arraybuffer'
       socket = ws
       const timer = setTimeout(() => ws.close(), JOIN_MS)
-      ws.onopen = () => ws.send(JSON.stringify({ name: String(name).slice(0, 32), id, version: VERSION }))
+      ws.onopen = () => ws.send(JSON.stringify({ name: String(name).slice(0, 32), id, version: VERSION, match, rules }))
       ws.onmessage = ({ data }) => {
         if (socket !== ws) return
         receive(data)
@@ -257,7 +299,7 @@ export function createSession(game) {
         clearTimeout(timer)
         const joined = snapshots.length > 0
         if (socket !== ws) return reject(Error('cancelled'))
-        if (joined) return leave(reason || 'connection lost')
+        if (joined) return lose(reason || 'connection lost')
         socket = null
         reset()
         reject(Error(reason || 'cannot reach the server'))
@@ -265,9 +307,13 @@ export function createSession(game) {
     })
   }
 
-  function chat(text) {
-    if (snapshots.length) socket.send(JSON.stringify({ chat: String(text).slice(0, MAX_CHAT) }))
+  function tell(message) {
+    if (snapshots.length) socket.send(JSON.stringify(message))
   }
+  const chat = (text) => tell({ chat: String(text).slice(0, MAX_CHAT) })
+  const setRules = (rules) => tell({ rules })
+  const kick = (slot) => tell({ kick: slot })
+  const setTeam = (team) => tell({ team })
 
   function look(right, up) {
     if (!isAlive() || !Number.isFinite(right + up)) return
@@ -287,11 +333,14 @@ export function createSession(game) {
     for (const step of pending) game.fps_step(fighter, step.keys, step.yaw, step.pitch, step.train)
     readState()
 
-    const sameLife = before[10] > 0 && isAlive() && before[13] === state[13]
+    // A new match or team also respawns the living, and then the deaths may stay the same.
+    const sameLife = before[10] > 0 && isAlive() && before[13] === state[13] && born === null
     if (isAlive() && !sameLife) {
-      yaw = state[6]
-      pitch = state[7]
+      yaw = born ?? state[6]
+      yaw -= Math.floor(yaw / TAU) * TAU
+      pitch = born === null ? state[7] : 0
     }
+    born = null
     if (sameLife && state[PLANE] > 0 && !before[PLANE]) {
       yaw = PLANE_YAW
       pitch = 0
@@ -362,7 +411,14 @@ export function createSession(game) {
 
   /** What my shot looks like before the server has judged it. */
   function guessShot({ players, targets }) {
-    floats(playersAt, players.length).set(players)
+    const bodies = floats(playersAt, players.length)
+    bodies.set(players)
+    // Shots pass through whoever they may not hurt. Whether it is over counts when the server gets them, so the newest is closest.
+    const { over } = snapshots.at(-1).score
+    const spared = (owner) => over || match.rules.teams && !match.rules.friendly && teams[owner] === teams[slot]
+    for (let owner = 0; owner < PLAYERS; owner++) {
+      if (spared(owner)) bodies[owner * PLAYER_FLOATS + 10] = 0
+    }
     floats(targetsAt, targets.length).set(targets)
     game.fps_trace(state[0], state[1] + eyeHeight(state[16]), state[2], state[6], state[7], state[19], slot,
       playersAt, players.length, targetsAt, targets.length, trainAt(shownTick), eventAt, EVENT_FLOATS)
@@ -427,9 +483,11 @@ export function createSession(game) {
   }
 
   function updateRoster({ players }) {
-    const list = roster.map(([owner, name]) => ({
+    const list = roster.map(([owner, name, team]) => ({
       slot: owner,
       name,
+      team,
+      host: owner === match.host,
       kills: players[owner * PLAYER_FLOATS + 12],
       deaths: players[owner * PLAYER_FLOATS + 13],
       self: owner === slot,
@@ -455,6 +513,7 @@ export function createSession(game) {
       train: NaN,
       rushing: false,
       aboard: false,
+      match: null,
       events: [],
     }
   }
@@ -464,7 +523,7 @@ export function createSession(game) {
     if (!snapshots.length) return orbitFrame(seconds)
     silence += Math.min(seconds, MAX_FRAME)
     if (silence > SILENCE_SECONDS) {
-      leave('connection lost')
+      lose('connection lost')
       return orbitFrame(seconds)
     }
 
@@ -515,10 +574,14 @@ export function createSession(game) {
       train,
       rushing: isRushing(),
       aboard,
+      match: { ...match, ...snapshots[0].score, teams },
       events,
     }
   }
 
-  const session = { join, look, chat, update, onRoster() {}, onChat() {}, onLeave() {} }
+  const session = {
+    join, leave, look, chat, setRules, kick, setTeam, update,
+    onRoster() {}, onMatch() {}, onChat() {}, onLeave() {},
+  }
   return session
 }
